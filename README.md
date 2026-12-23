@@ -36,7 +36,7 @@ hybrid-file-vault/
 | Bọc khóa phiên | `RSA-2048` + `OAEP-SHA256` | `padding.OAEP(mgf=MGF1(SHA256()), algorithm=SHA256(), label=None)` bọc khóa phiên 32 byte bằng **khóa công khai** người nhận (dưới ngưỡng tối đa 190 byte của RSA-2048-OAEP-SHA256). |
 | Ký số (Encrypt-then-Sign) | `RSA-2048` + `PSS-SHA256` | `padding.PSS(mgf=MGF1(SHA256()), salt_length=PSS.MAX_LENGTH)` ký trên canonical UTF-8 JSON của **6 trường** (`version`, `cipher`, `original_filename`, `nonce_b64`, `encrypted_session_key_b64`, `ciphertext_b64`) bằng **khóa riêng** người gửi. |
 | Bảo vệ khóa riêng | `PKCS#8` + mật khẩu/salt | Xuất khóa riêng PEM bằng `serialization.BestAvailableEncryption(password.encode("utf-8"))` (PBES2 / PBKDF2-HMAC-SHA256 kèm salt ngẫu nhiên). Không chấp nhận khóa RSA `< 2048` bit hoặc khóa không phải RSA (như ECDSA). |
-| Vệ sinh tên tệp | Chống Path Traversal | Hàm `_sanitize_filename` chuẩn hóa cả `/` và `\` rồi lấy basename (`../../secret/a.pdf` → `a.pdf`; `C:\Users\Alice\f.bin` → `f.bin`; rỗng/`.`/`..` → `unnamed.bin`). |
+| Vệ sinh tên tệp | Chống Path Traversal | Hàm `_sanitize_filename` chuẩn hóa cả `/` và `\` rồi lấy basename (`../../secret/a.pdf` → `a.pdf`; `C:\Users\Alice\f.bin` → `f.bin`; rỗng/`.`/`..` → `khong_ten.bin`). |
 
 ### 2.2. Cấu trúc gói tin `.vault` (đúng 7 trường UTF-8 JSON)
 

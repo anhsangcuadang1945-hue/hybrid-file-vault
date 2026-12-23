@@ -1,4 +1,4 @@
-"""Core cryptographic package for Hybrid File Vault."""
+"""Gói lõi mật mã cho hệ thống Hybrid File Vault."""
 
 from core.exceptions import (
     IntegrityError,

@@ -9,13 +9,13 @@ venv/
 dist/
 build/
 
-# Secrets & generated demo artifacts
+# Bí mật & tệp mẫu sinh ra khi chạy demo
 .env
 .env.*
 *.pem
 *.vault
 
-# OS / Editor
+# Hệ điều hành / Trình soạn thảo
 .DS_Store
 Thumbs.db
 .vscode/

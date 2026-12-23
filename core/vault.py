@@ -1,10 +1,10 @@
-"""Core cryptographic engine for Hybrid File Vault.
+"""Bộ xử lý mật mã lõi cho Hybrid File Vault.
 
-Implements hybrid encryption and digital signatures completely offline:
-- Symmetric data encryption: AES-256-GCM with canonical metadata AAD
-- Asymmetric session-key wrapping: RSA-2048 with OAEP (MGF1-SHA256, SHA-256)
-- Digital signature (Encrypt-then-Sign): RSA-2048 with PSS (MGF1-SHA256, SHA-256)
-- Private key storage protection: Encrypted PKCS#8 PEM (password + random salt)
+Triển khai mã hóa lai và chữ ký số chạy hoàn toàn ngoại tuyến (offline):
+- Mã hóa dữ liệu đối xứng: AES-256-GCM kèm AAD siêu dữ liệu chuẩn hóa
+- Bọc khóa phiên bất đối xứng: RSA-2048 với OAEP (MGF1-SHA256, SHA-256)
+- Ký số (Encrypt-then-Sign): RSA-2048 với PSS (MGF1-SHA256, SHA-256)
+- Bảo vệ khóa riêng lưu trữ: PEM PKCS#8 mã hóa (mật khẩu + salt ngẫu nhiên)
 """
 
 from __future__ import annotations
@@ -50,23 +50,23 @@ REQUIRED_VAULT_FIELDS = SIGNED_VAULT_FIELDS + ("signature_b64",)
 
 
 def _sanitize_filename(filename: str) -> str:
-    """Strip directory traversal components and return a safe basename."""
+    """Loại bỏ thành phần đường dẫn nguy hiểm và trả về tên tệp an toàn."""
     if not isinstance(filename, str):
-        return "unnamed.bin"
+        return "khong_ten.bin"
     cleaned = filename.replace("\x00", "").replace("\\", "/").strip()
     basename = PurePosixPath(cleaned).name
     if not basename or basename in {".", ".."}:
-        return "unnamed.bin"
+        return "khong_ten.bin"
     return basename
 
 
 def _b64_encode(raw: bytes) -> str:
-    """Encode bytes to standard ASCII Base64."""
+    """Mã hóa chuỗi byte sang chuỗi Base64 ASCII chuẩn."""
     return base64.b64encode(raw).decode("ascii")
 
 
 def _b64_decode(encoded: Any, field_name: str) -> bytes:
-    """Decode standard Base64 strictly or raise MalformedVaultError."""
+    """Giải mã Base64 chuẩn nghiêm ngặt, ném MalformedVaultError nếu lỗi."""
     if not isinstance(encoded, str) or not encoded.strip():
         raise MalformedVaultError(f"Trường '{field_name}' không phải chuỗi Base64 hợp lệ.")
     try:
@@ -76,7 +76,7 @@ def _b64_decode(encoded: Any, field_name: str) -> bytes:
 
 
 def _build_aad(version: str, cipher: str, original_filename: str) -> bytes:
-    """Build canonical UTF-8 JSON Associated Authenticated Data for AES-256-GCM."""
+    """Tạo dữ liệu xác thực đi kèm (AAD) dạng JSON UTF-8 chuẩn hóa cho AES-256-GCM."""
     metadata = {
         "cipher": cipher,
         "original_filename": original_filename,
@@ -86,13 +86,13 @@ def _build_aad(version: str, cipher: str, original_filename: str) -> bytes:
 
 
 def _build_canonical_signing_bytes(vault_data: dict[str, str]) -> bytes:
-    """Build canonical UTF-8 JSON bytes over the 6 signed vault fields."""
+    """Tạo chuỗi byte JSON UTF-8 chuẩn hóa gồm đúng 6 trường cần ký số."""
     payload = {field: vault_data[field] for field in SIGNED_VAULT_FIELDS}
     return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _oaep_padding() -> padding.OAEP:
-    """Return locked RSA-OAEP-SHA256 padding configuration."""
+    """Trả về cấu hình đệm RSA-OAEP-SHA256 đã khóa cứng."""
     return padding.OAEP(
         mgf=padding.MGF1(algorithm=hashes.SHA256()),
         algorithm=hashes.SHA256(),
@@ -101,7 +101,7 @@ def _oaep_padding() -> padding.OAEP:
 
 
 def _pss_padding() -> padding.PSS:
-    """Return locked RSA-PSS-SHA256 padding configuration."""
+    """Trả về cấu hình đệm RSA-PSS-SHA256 đã khóa cứng."""
     return padding.PSS(
         mgf=padding.MGF1(algorithm=hashes.SHA256()),
         salt_length=padding.PSS.MAX_LENGTH,
@@ -109,14 +109,14 @@ def _pss_padding() -> padding.PSS:
 
 
 def _validate_password(password: str) -> bytes:
-    """Validate non-empty private-key password and return UTF-8 encoded bytes."""
+    """Kiểm tra mật khẩu khóa riêng không rỗng và mã hóa UTF-8."""
     if not isinstance(password, str) or not password.strip():
         raise InvalidPasswordError("Mật khẩu bảo vệ khóa riêng không được để trống.")
     return password.encode("utf-8")
 
 
 def _load_rsa_private_key(pem_bytes: bytes, password: str) -> rsa.RSAPrivateKey:
-    """Load and validate an encrypted PKCS#8 RSA private key from PEM bytes."""
+    """Đọc và kiểm tra khóa riêng RSA dạng PEM PKCS#8 được mã hóa."""
     pw_bytes = _validate_password(password)
     if not isinstance(pem_bytes, (bytes, bytearray)):
         raise WrongKeyError("Dữ liệu khóa riêng PEM không hợp lệ.")
@@ -136,7 +136,7 @@ def _load_rsa_private_key(pem_bytes: bytes, password: str) -> rsa.RSAPrivateKey:
 
 
 def _load_rsa_public_key(pem_bytes: bytes) -> rsa.RSAPublicKey:
-    """Load and validate an RSA public key from PEM bytes."""
+    """Đọc và kiểm tra khóa công khai RSA dạng PEM."""
     if not isinstance(pem_bytes, (bytes, bytearray)):
         raise WrongKeyError("Dữ liệu khóa công khai PEM không hợp lệ.")
     try:
@@ -150,7 +150,7 @@ def _load_rsa_public_key(pem_bytes: bytes) -> rsa.RSAPublicKey:
 
 
 def _parse_vault_json(vault_bytes: bytes) -> dict[str, Any]:
-    """Parse raw UTF-8 JSON bytes into a dictionary or raise MalformedVaultError."""
+    """Phân tích chuỗi byte JSON UTF-8 thành dict, ném MalformedVaultError nếu lỗi."""
     if not isinstance(vault_bytes, (bytes, bytearray)):
         raise MalformedVaultError("Dữ liệu gói .vault không hợp lệ.")
     try:
@@ -163,18 +163,18 @@ def _parse_vault_json(vault_bytes: bytes) -> dict[str, Any]:
 
 
 def generate_rsa_keypair(password: str, key_size: int = 2048) -> tuple[bytes, bytes]:
-    """Generate an RSA keypair with an encrypted PKCS#8 private key PEM.
+    """Sinh cặp khóa RSA với khóa riêng PEM PKCS#8 được mã hóa bảo vệ.
 
-    Args:
-        password: Non-empty password used to protect the private key (PKCS#8 PBES2).
-        key_size: RSA modulus size in bits (default 2048, minimum 2048).
+    Tham số:
+        password: Mật khẩu khác rỗng dùng để bảo vệ khóa riêng (PKCS#8 PBES2).
+        key_size: Độ dài mô-đun RSA tính bằng bit (mặc định 2048, tối thiểu 2048).
 
-    Returns:
-        A ``(private_pem, public_pem)`` tuple encoded in PEM format.
+    Trả về:
+        Bộ ``(private_pem, public_pem)`` định dạng PEM.
 
-    Raises:
-        InvalidPasswordError: If ``password`` is empty or whitespace-only.
-        ValueError: If ``key_size`` is smaller than 2048 bits.
+    Ngoại lệ:
+        InvalidPasswordError: Khi ``password`` rỗng hoặc chỉ chứa khoảng trắng.
+        ValueError: Khi ``key_size`` nhỏ hơn 2048 bit.
     """
     pw_bytes = _validate_password(password)
     if key_size < MIN_RSA_KEY_SIZE:
@@ -200,22 +200,22 @@ def encrypt_and_sign(
     sender_priv_pem: bytes,
     sender_password: str,
 ) -> tuple[bytes, dict[str, Any]]:
-    """Encrypt file bytes with AES-256-GCM, wrap session key with RSA-OAEP, and sign with RSA-PSS.
+    """Mã hóa tệp bằng AES-256-GCM, bọc khóa phiên bằng RSA-OAEP và ký số RSA-PSS.
 
-    Args:
-        file_bytes: Raw plaintext bytes of the file to protect.
-        filename: Original filename (sanitized via basename to prevent path traversal).
-        recipient_pub_pem: Recipient RSA public key in PEM format.
-        sender_priv_pem: Sender encrypted PKCS#8 RSA private key in PEM format.
-        sender_password: Password to unlock ``sender_priv_pem``.
+    Tham số:
+        file_bytes: Dữ liệu bản rõ dạng byte của tệp cần bảo vệ.
+        filename: Tên tệp gốc (được làm sạch đường dẫn để chống path traversal).
+        recipient_pub_pem: Khóa công khai RSA của người nhận (PEM).
+        sender_priv_pem: Khóa riêng RSA PKCS#8 đã mã hóa của người gửi (PEM).
+        sender_password: Mật khẩu để mở ``sender_priv_pem``.
 
-    Returns:
-        A ``(vault_bytes, summary_dict)`` tuple where ``summary_dict`` contains:
+    Trả về:
+        Bộ ``(vault_bytes, summary_dict)`` với ``summary_dict`` gồm 5 trường:
         ``original_filename``, ``plaintext_size``, ``vault_size``, ``sha256_plaintext``, ``elapsed_ms``.
 
-    Raises:
-        InvalidPasswordError: If ``sender_password`` is empty or wrong.
-        WrongKeyError: If either PEM key is invalid, wrong type, or incompatible.
+    Ngoại lệ:
+        InvalidPasswordError: Khi ``sender_password`` rỗng hoặc không đúng.
+        WrongKeyError: Khi khóa PEM không hợp lệ, sai loại hoặc không tương thích.
     """
     start = time.perf_counter()
 
@@ -266,28 +266,28 @@ def verify_and_decrypt(
     recipient_password: str,
     sender_pub_pem: bytes,
 ) -> dict[str, Any]:
-    """Verify RSA-PSS signature first (Encrypt-then-Sign), then unwrap key and decrypt AES-256-GCM.
+    """Xác thực chữ ký RSA-PSS trước (Encrypt-then-Sign), sau đó giải bọc khóa và giải mã AES-256-GCM.
 
-    Args:
-        vault_bytes: Serialized UTF-8 JSON ``.vault`` payload bytes.
-        recipient_priv_pem: Recipient encrypted PKCS#8 RSA private key in PEM format.
-        recipient_password: Password to unlock ``recipient_priv_pem``.
-        sender_pub_pem: Sender RSA public key in PEM format.
+    Tham số:
+        vault_bytes: Chuỗi byte JSON UTF-8 của gói ``.vault``.
+        recipient_priv_pem: Khóa riêng RSA PKCS#8 đã mã hóa của người nhận (PEM).
+        recipient_password: Mật khẩu để mở ``recipient_priv_pem``.
+        sender_pub_pem: Khóa công khai RSA của người gửi (PEM).
 
-    Returns:
-        A dictionary containing: ``plaintext_bytes``, ``filename``, ``signature_valid``,
-        ``integrity_valid``, ``sha256_plaintext``, and ``elapsed_ms``.
+    Trả về:
+        Từ điển kết quả gồm 6 trường: ``plaintext_bytes``, ``filename``, ``signature_valid``,
+        ``integrity_valid``, ``sha256_plaintext`` và ``elapsed_ms``.
 
-    Raises:
-        MalformedVaultError: If JSON structure, fields, version, cipher, Base64, or nonce length is invalid.
-        InvalidSignatureError: If RSA-PSS signature verification fails.
-        InvalidPasswordError: If ``recipient_password`` is empty or wrong.
-        WrongKeyError: If keys are invalid or recipient key cannot unwrap the session key.
-        IntegrityError: If AES-256-GCM authentication tag or AAD verification fails.
+    Ngoại lệ:
+        MalformedVaultError: Khi cấu trúc JSON, trường dữ liệu, phiên bản, thuật toán, Base64 hoặc nonce sai.
+        InvalidSignatureError: Khi xác thực chữ ký RSA-PSS thất bại.
+        InvalidPasswordError: Khi ``recipient_password`` rỗng hoặc sai.
+        WrongKeyError: Khi khóa không hợp lệ hoặc sai khóa riêng người nhận.
+        IntegrityError: Khi thẻ xác thực AES-256-GCM hoặc AAD không khớp.
     """
     start = time.perf_counter()
 
-    # Step 1: Parse JSON and strictly validate required fields, version, cipher, and Base64 payloads.
+    # Bước 1: Phân tích JSON và kiểm tra chặt 7 trường bắt buộc, phiên bản, thuật toán và Base64.
     raw_data = _parse_vault_json(vault_bytes)
     if set(raw_data.keys()) != set(REQUIRED_VAULT_FIELDS):
         raise MalformedVaultError("Tệp .vault thiếu trường bắt buộc hoặc chứa trường không hợp lệ.")
@@ -315,7 +315,7 @@ def verify_and_decrypt(
     if not encrypted_session_key or not signature:
         raise MalformedVaultError("Khóa phiên mã hóa hoặc chữ ký số bị rỗng.")
 
-    # Step 2: Verify RSA-PSS signature BEFORE unlocking recipient private key or decrypting.
+    # Bước 2: Xác thực chữ ký RSA-PSS TRƯỚC khi mở khóa riêng người nhận hay giải mã.
     sender_pub_key = _load_rsa_public_key(sender_pub_pem)
     canonical_bytes = _build_canonical_signing_bytes(vault_data)
     try:
@@ -325,10 +325,10 @@ def verify_and_decrypt(
             "Chữ ký số không hợp lệ: tệp .vault đã bị sửa đổi hoặc sai khóa công khai người gửi."
         ) from exc
 
-    # Step 3: Unlock recipient private key with password.
+    # Bước 3: Mở khóa riêng người nhận bằng mật khẩu.
     recipient_priv_key = _load_rsa_private_key(recipient_priv_pem, recipient_password)
 
-    # Step 4: Unwrap AES-256 session key using RSA-OAEP-SHA256.
+    # Bước 4: Giải bọc khóa phiên AES-256 bằng RSA-OAEP-SHA256.
     try:
         session_key = recipient_priv_key.decrypt(encrypted_session_key, _oaep_padding())
     except ValueError as exc:
@@ -337,7 +337,7 @@ def verify_and_decrypt(
     if len(session_key) != SESSION_KEY_SIZE:
         raise WrongKeyError("Khóa phiên giải mã có độ dài không hợp lệ.")
 
-    # Step 5: Decrypt and verify AES-256-GCM tag + canonical metadata AAD.
+    # Bước 5: Giải mã và kiểm tra thẻ xác thực AES-256-GCM kèm AAD siêu dữ liệu chuẩn hóa.
     aad = _build_aad(vault_data["version"], vault_data["cipher"], vault_data["original_filename"])
     try:
         plaintext_bytes = AESGCM(session_key).decrypt(nonce, ciphertext, aad)
@@ -356,18 +356,18 @@ def verify_and_decrypt(
 
 
 def tamper_vault_bytes(vault_bytes: bytes, target: str = "ciphertext") -> bytes:
-    """Flip 1 byte in either ``ciphertext`` or ``signature`` while keeping JSON structure valid.
+    """Lật 1 byte trong trường ``ciphertext`` hoặc ``signature`` nhưng vẫn giữ JSON hợp lệ.
 
-    Args:
-        vault_bytes: Serialized UTF-8 JSON ``.vault`` payload bytes.
-        target: Target field to tamper, either ``"ciphertext"`` or ``"signature"``.
+    Tham số:
+        vault_bytes: Chuỗi byte JSON UTF-8 của gói ``.vault``.
+        target: Trường mục tiêu cần giả lập sửa đổi, nhận ``"ciphertext"`` hoặc ``"signature"``.
 
-    Returns:
-        Modified UTF-8 JSON ``.vault`` bytes with the first byte of the target flipped (``b[0] ^ 0xFF``).
+    Trả về:
+        Chuỗi byte JSON UTF-8 ``.vault`` đã bị lật byte đầu tiên (``b[0] ^ 0xFF``).
 
-    Raises:
-        ValueError: If ``target`` is not ``"ciphertext"`` or ``"signature"``.
-        MalformedVaultError: If ``vault_bytes`` is not valid JSON or target Base64 data is missing/empty.
+    Ngoại lệ:
+        ValueError: Khi ``target`` không phải ``"ciphertext"`` hoặc ``"signature"``.
+        MalformedVaultError: Khi ``vault_bytes`` sai JSON hoặc dữ liệu Base64 mục tiêu bị thiếu/rỗng.
     """
     field_map = {
         "ciphertext": "ciphertext_b64",

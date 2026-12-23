@@ -1,25 +1,25 @@
-"""Custom exception hierarchy for Hybrid File Vault core operations."""
+"""Hệ thống ngoại lệ tùy chỉnh cho các thao tác lõi mật mã Hybrid File Vault."""
 
 
 class VaultError(Exception):
-    """Base exception for all Hybrid File Vault errors."""
+    """Lớp ngoại lệ cơ sở cho mọi lỗi của Hybrid File Vault."""
 
 
 class InvalidPasswordError(VaultError):
-    """Raised when a private key password is empty or incorrect."""
+    """Ném ra khi mật khẩu khóa riêng bị để trống hoặc không đúng."""
 
 
 class WrongKeyError(VaultError):
-    """Raised when an invalid, mismatched, or wrong-type RSA key is supplied."""
+    """Ném ra khi khóa RSA không hợp lệ, sai loại hoặc không khớp người nhận."""
 
 
 class InvalidSignatureError(VaultError):
-    """Raised when RSA-PSS signature verification fails."""
+    """Ném ra khi xác thực chữ ký số RSA-PSS thất bại."""
 
 
 class IntegrityError(VaultError):
-    """Raised when AES-256-GCM authentication tag verification fails."""
+    """Ném ra khi xác thực thẻ toàn vẹn AES-256-GCM hoặc AAD thất bại."""
 
 
 class MalformedVaultError(VaultError):
-    """Raised when a .vault payload is malformed, incomplete, or unsupported."""
+    """Ném ra khi gói dữ liệu .vault sai cấu trúc, thiếu trường hoặc không được hỗ trợ."""
