@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -164,6 +164,12 @@ def test_encrypt_decrypt_roundtrip(
     assert empty_res["plaintext_bytes"] == b""
     assert empty_res["sha256_plaintext"] == empty_summary["sha256_plaintext"]
 
+    # Ký tự điều khiển (\r, \n, \t) trong tên tệp phải bị loại bỏ an toàn
+    ctrl_vault, ctrl_summary = encrypt_and_sign(b"ok", "bao\r\ncao\t_mat.pdf", bob_pub, alice_priv, alice_pw)
+    ctrl_res = verify_and_decrypt(ctrl_vault, bob_priv, bob_pw, alice_pub)
+    assert ctrl_summary["original_filename"] == "baocao_mat.pdf"
+    assert ctrl_res["filename"] == "baocao_mat.pdf"
+
 
 def test_nondeterministic_ciphertext(
     alice_keys: tuple[bytes, bytes, str],
@@ -263,6 +269,26 @@ def test_wrong_recipient_key_fails(
     with pytest.raises(WrongKeyError):
         verify_and_decrypt(vault_bytes, charlie_priv, charlie_pw, b"khong-phai-khoa-cong-khai")
 
+    # Khóa RSA yếu (< 2048 bit) phải bị từ chối ở cả lúc nạp khóa riêng lẫn khóa công khai
+    weak_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    weak_priv = weak_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"WeakPass#2026"),
+    )
+    weak_pub = weak_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    with pytest.raises(WrongKeyError):
+        encrypt_and_sign(b"du-lieu", "a.txt", weak_pub, alice_priv, alice_pw)
+    with pytest.raises(WrongKeyError):
+        encrypt_and_sign(b"du-lieu", "a.txt", bob_pub, weak_priv, "WeakPass#2026")
+    with pytest.raises(WrongKeyError):
+        verify_and_decrypt(vault_bytes, charlie_priv, charlie_pw, weak_pub)
+    with pytest.raises(WrongKeyError):
+        verify_and_decrypt(vault_bytes, weak_priv, "WeakPass#2026", alice_pub)
+
 
 def test_wrong_password_fails(
     alice_keys: tuple[bytes, bytes, str],
@@ -332,6 +358,7 @@ def test_malformed_vault_fails(
     malformed_samples: list[bytes] = [
         b"khong phai json hop le {{{",
         b"[]",
+        b'{"version":"1.0","version":"1.0","cipher":"AES-256-GCM","original_filename":"a.txt","nonce_b64":"AAAAAAAAAAAAAAAA","encrypted_session_key_b64":"AA==","ciphertext_b64":"AAAAAAAAAAAAAAAAAAAAAA==","signature_b64":"AA=="}',
         json.dumps({k: v for k, v in base_data.items() if k != "nonce_b64"}).encode("utf-8"),
         json.dumps({**base_data, "version": "2.0"}).encode("utf-8"),
         json.dumps({**base_data, "cipher": "AES-256-CBC"}).encode("utf-8"),
@@ -346,6 +373,15 @@ def test_malformed_vault_fails(
 
     with pytest.raises(MalformedVaultError):
         tamper_vault_bytes(b"json-bi-hong", target="ciphertext")
+    with pytest.raises(MalformedVaultError):
+        tamper_vault_bytes(json.dumps({"ciphertext_b64": "AAAA"}).encode("utf-8"), target="ciphertext")
+
+    # Kiểm tra kiểu đầu vào cho generate_rsa_keypair và encrypt_and_sign
+    for bad_size in (1024, True, "2048", 2048.5):
+        with pytest.raises(ValueError):
+            generate_rsa_keypair("HopLe#2026", key_size=bad_size)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        encrypt_and_sign("khong-phai-bytes", "a.txt", bob_pub, alice_priv, alice_pw)  # type: ignore[arg-type]
 
     # Kiểm tra toàn bộ 5 ngoại lệ nghiệp vụ đều kế thừa từ VaultError
     for exc_cls in (

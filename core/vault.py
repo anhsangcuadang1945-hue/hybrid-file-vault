@@ -50,10 +50,11 @@ REQUIRED_VAULT_FIELDS = SIGNED_VAULT_FIELDS + ("signature_b64",)
 
 
 def _sanitize_filename(filename: str) -> str:
-    """Loại bỏ thành phần đường dẫn nguy hiểm và trả về tên tệp an toàn."""
+    """Loại bỏ ký tự điều khiển, thành phần đường dẫn nguy hiểm và trả về tên tệp an toàn."""
     if not isinstance(filename, str):
         return "khong_ten.bin"
-    cleaned = filename.replace("\x00", "").replace("\\", "/").strip()
+    no_ctrl = "".join(ch for ch in filename if ord(ch) >= 32 and ord(ch) != 127)
+    cleaned = no_ctrl.replace("\\", "/").strip()
     basename = PurePosixPath(cleaned).name
     if not basename or basename in {".", ".."}:
         return "khong_ten.bin"
@@ -76,19 +77,19 @@ def _b64_decode(encoded: Any, field_name: str) -> bytes:
 
 
 def _build_aad(version: str, cipher: str, original_filename: str) -> bytes:
-    """Tạo dữ liệu xác thực đi kèm (AAD) dạng JSON UTF-8 chuẩn hóa cho AES-256-GCM."""
+    """Tạo dữ liệu xác thực đi kèm (AAD) dạng canonical JSON (sort_keys=True, ensure_ascii=True) cho AES-256-GCM."""
     metadata = {
         "cipher": cipher,
         "original_filename": original_filename,
         "version": version,
     }
-    return json.dumps(metadata, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(metadata, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 
 def _build_canonical_signing_bytes(vault_data: dict[str, str]) -> bytes:
-    """Tạo chuỗi byte JSON UTF-8 chuẩn hóa gồm đúng 6 trường cần ký số."""
+    """Tạo chuỗi byte canonical JSON (sort_keys=True, ensure_ascii=True) gồm đúng 6 trường cần ký số."""
     payload = {field: vault_data[field] for field in SIGNED_VAULT_FIELDS}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 
 
 def _oaep_padding() -> padding.OAEP:
@@ -132,6 +133,8 @@ def _load_rsa_private_key(pem_bytes: bytes, password: str) -> rsa.RSAPrivateKey:
 
     if not isinstance(key, rsa.RSAPrivateKey):
         raise WrongKeyError("Khóa riêng không phải là khóa RSA.")
+    if key.key_size < MIN_RSA_KEY_SIZE:
+        raise WrongKeyError(f"Độ dài khóa riêng RSA tối thiểu là {MIN_RSA_KEY_SIZE} bit (nhận được {key.key_size} bit).")
     return key
 
 
@@ -146,20 +149,53 @@ def _load_rsa_public_key(pem_bytes: bytes) -> rsa.RSAPublicKey:
 
     if not isinstance(key, rsa.RSAPublicKey):
         raise WrongKeyError("Khóa công khai không phải là khóa RSA.")
+    if key.key_size < MIN_RSA_KEY_SIZE:
+        raise WrongKeyError(f"Độ dài khóa công khai RSA tối thiểu là {MIN_RSA_KEY_SIZE} bit (nhận được {key.key_size} bit).")
     return key
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Từ chối đối tượng JSON có khóa trùng lặp để tránh mơ hồ cấu trúc."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise MalformedVaultError(f"Tệp .vault chứa khóa JSON bị trùng lặp: '{key}'.")
+        result[key] = value
+    return result
+
+
 def _parse_vault_json(vault_bytes: bytes) -> dict[str, Any]:
-    """Phân tích chuỗi byte JSON UTF-8 thành dict, ném MalformedVaultError nếu lỗi."""
+    """Phân tích chuỗi byte JSON UTF-8 thành dict, ném MalformedVaultError nếu lỗi hoặc trùng khóa."""
     if not isinstance(vault_bytes, (bytes, bytearray)):
         raise MalformedVaultError("Dữ liệu gói .vault không hợp lệ.")
     try:
-        parsed = json.loads(bytes(vault_bytes).decode("utf-8"))
+        parsed = json.loads(
+            bytes(vault_bytes).decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_json_keys,
+        )
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise MalformedVaultError("Tệp .vault không đúng định dạng JSON UTF-8.") from exc
     if not isinstance(parsed, dict):
         raise MalformedVaultError("Cấu trúc gốc của tệp .vault phải là đối tượng JSON.")
     return parsed
+
+
+def _validate_vault_structure(raw_data: dict[str, Any]) -> dict[str, str]:
+    """Kiểm tra chặt 7 trường bắt buộc, kiểu chuỗi, phiên bản, thuật toán và tên tệp."""
+    if set(raw_data.keys()) != set(REQUIRED_VAULT_FIELDS):
+        raise MalformedVaultError("Tệp .vault thiếu trường bắt buộc hoặc chứa trường không hợp lệ.")
+    for field in REQUIRED_VAULT_FIELDS:
+        if not isinstance(raw_data[field], str):
+            raise MalformedVaultError(f"Trường '{field}' phải có kiểu chuỗi.")
+
+    vault_data: dict[str, str] = raw_data
+    if vault_data["version"] != VAULT_VERSION:
+        raise MalformedVaultError(f"Phiên bản .vault không được hỗ trợ: {vault_data['version']}.")
+    if vault_data["cipher"] != VAULT_CIPHER:
+        raise MalformedVaultError(f"Thuật toán mã hóa không được hỗ trợ: {vault_data['cipher']}.")
+    if not vault_data["original_filename"].strip():
+        raise MalformedVaultError("Trường 'original_filename' không được để trống.")
+    return vault_data
 
 
 def generate_rsa_keypair(password: str, key_size: int = 2048) -> tuple[bytes, bytes]:
@@ -174,11 +210,11 @@ def generate_rsa_keypair(password: str, key_size: int = 2048) -> tuple[bytes, by
 
     Ngoại lệ:
         InvalidPasswordError: Khi ``password`` rỗng hoặc chỉ chứa khoảng trắng.
-        ValueError: Khi ``key_size`` nhỏ hơn 2048 bit.
+        ValueError: Khi ``key_size`` không phải số nguyên hoặc nhỏ hơn 2048 bit.
     """
     pw_bytes = _validate_password(password)
-    if key_size < MIN_RSA_KEY_SIZE:
-        raise ValueError(f"Độ dài khóa RSA tối thiểu là {MIN_RSA_KEY_SIZE} bit.")
+    if not isinstance(key_size, int) or isinstance(key_size, bool) or key_size < MIN_RSA_KEY_SIZE:
+        raise ValueError(f"Độ dài khóa RSA phải là số nguyên tối thiểu {MIN_RSA_KEY_SIZE} bit.")
 
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
     private_pem = private_key.private_bytes(
@@ -214,9 +250,14 @@ def encrypt_and_sign(
         ``original_filename``, ``plaintext_size``, ``vault_size``, ``sha256_plaintext``, ``elapsed_ms``.
 
     Ngoại lệ:
+        TypeError: Khi ``file_bytes`` không phải ``bytes`` hoặc ``bytearray``.
         InvalidPasswordError: Khi ``sender_password`` rỗng hoặc không đúng.
-        WrongKeyError: Khi khóa PEM không hợp lệ, sai loại hoặc không tương thích.
+        WrongKeyError: Khi khóa PEM không hợp lệ, sai loại, yếu (< 2048 bit) hoặc không tương thích.
     """
+    if not isinstance(file_bytes, (bytes, bytearray)):
+        raise TypeError("Dữ liệu tệp cần mã hóa phải có kiểu bytes hoặc bytearray.")
+    raw_file_bytes = bytes(file_bytes)
+
     start = time.perf_counter()
 
     sender_priv_key = _load_rsa_private_key(sender_priv_pem, sender_password)
@@ -227,7 +268,7 @@ def encrypt_and_sign(
     nonce = os.urandom(NONCE_SIZE)
     aad = _build_aad(VAULT_VERSION, VAULT_CIPHER, safe_filename)
 
-    ciphertext = AESGCM(session_key).encrypt(nonce, file_bytes, aad)
+    ciphertext = AESGCM(session_key).encrypt(nonce, raw_file_bytes, aad)
 
     try:
         encrypted_session_key = recipient_pub_key.encrypt(session_key, _oaep_padding())
@@ -252,9 +293,9 @@ def encrypt_and_sign(
 
     summary_dict: dict[str, Any] = {
         "original_filename": safe_filename,
-        "plaintext_size": len(file_bytes),
+        "plaintext_size": len(raw_file_bytes),
         "vault_size": len(vault_bytes),
-        "sha256_plaintext": hashlib.sha256(file_bytes).hexdigest(),
+        "sha256_plaintext": hashlib.sha256(raw_file_bytes).hexdigest(),
         "elapsed_ms": elapsed_ms,
     }
     return vault_bytes, summary_dict
@@ -288,20 +329,7 @@ def verify_and_decrypt(
     start = time.perf_counter()
 
     # Bước 1: Phân tích JSON và kiểm tra chặt 7 trường bắt buộc, phiên bản, thuật toán và Base64.
-    raw_data = _parse_vault_json(vault_bytes)
-    if set(raw_data.keys()) != set(REQUIRED_VAULT_FIELDS):
-        raise MalformedVaultError("Tệp .vault thiếu trường bắt buộc hoặc chứa trường không hợp lệ.")
-    for field in REQUIRED_VAULT_FIELDS:
-        if not isinstance(raw_data[field], str):
-            raise MalformedVaultError(f"Trường '{field}' phải có kiểu chuỗi.")
-
-    vault_data: dict[str, str] = raw_data
-    if vault_data["version"] != VAULT_VERSION:
-        raise MalformedVaultError(f"Phiên bản .vault không được hỗ trợ: {vault_data['version']}.")
-    if vault_data["cipher"] != VAULT_CIPHER:
-        raise MalformedVaultError(f"Thuật toán mã hóa không được hỗ trợ: {vault_data['cipher']}.")
-    if not vault_data["original_filename"].strip():
-        raise MalformedVaultError("Trường 'original_filename' không được để trống.")
+    vault_data = _validate_vault_structure(_parse_vault_json(vault_bytes))
 
     nonce = _b64_decode(vault_data["nonce_b64"], "nonce_b64")
     encrypted_session_key = _b64_decode(vault_data["encrypted_session_key_b64"], "encrypted_session_key_b64")
@@ -367,7 +395,7 @@ def tamper_vault_bytes(vault_bytes: bytes, target: str = "ciphertext") -> bytes:
 
     Ngoại lệ:
         ValueError: Khi ``target`` không phải ``"ciphertext"`` hoặc ``"signature"``.
-        MalformedVaultError: Khi ``vault_bytes`` sai JSON hoặc dữ liệu Base64 mục tiêu bị thiếu/rỗng.
+        MalformedVaultError: Khi ``vault_bytes`` sai cấu trúc 7 trường ``.vault``, sai JSON hoặc Base64 mục tiêu bị lỗi/rỗng.
     """
     field_map = {
         "ciphertext": "ciphertext_b64",
@@ -376,10 +404,8 @@ def tamper_vault_bytes(vault_bytes: bytes, target: str = "ciphertext") -> bytes:
     if target not in field_map:
         raise ValueError("Tham số 'target' chỉ chấp nhận 'ciphertext' hoặc 'signature'.")
 
-    vault_data = _parse_vault_json(vault_bytes)
+    vault_data = _validate_vault_structure(_parse_vault_json(vault_bytes))
     field_name = field_map[target]
-    if field_name not in vault_data:
-        raise MalformedVaultError(f"Tệp .vault không chứa trường '{field_name}'.")
 
     raw_target = bytearray(_b64_decode(vault_data[field_name], field_name))
     if len(raw_target) == 0:
