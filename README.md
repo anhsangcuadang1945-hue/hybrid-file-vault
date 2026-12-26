@@ -32,11 +32,11 @@ hybrid-file-vault/
 | Thành phần | Chuẩn áp dụng | Chi tiết triển khai trong `core/vault.py` |
 | --- | --- | --- |
 | Mã hóa dữ liệu đối xứng | `AES-256-GCM` (AEAD) | Khóa phiên **32 byte** (`256 bit`) + nonce **12 byte** (`96 bit`) sinh mới bằng `os.urandom` mỗi lần mã hóa; thẻ xác thực GCM **16 byte** (`128 bit`). |
-| Xác thực siêu dữ liệu (AAD) | Canonical UTF-8 JSON | Truyền `AAD = {"cipher":"AES-256-GCM","original_filename":"...","version":"1.0"}` (`sort_keys=True, separators=(",",":")`) vào `AESGCM.encrypt/decrypt` để ràng buộc metadata vào thẻ GCM. |
+| Xác thực siêu dữ liệu (AAD) | Canonical JSON (`ensure_ascii=True`) | Truyền `AAD = {"cipher":"AES-256-GCM","original_filename":"...","version":"1.0"}` (`sort_keys=True, separators=(",",":"), ensure_ascii=True`) vào `AESGCM.encrypt/decrypt` để ràng buộc metadata vào thẻ GCM. |
 | Bọc khóa phiên | `RSA-2048` + `OAEP-SHA256` | `padding.OAEP(mgf=MGF1(SHA256()), algorithm=SHA256(), label=None)` bọc khóa phiên 32 byte bằng **khóa công khai** người nhận (dưới ngưỡng tối đa 190 byte của RSA-2048-OAEP-SHA256). |
-| Ký số (Encrypt-then-Sign) | `RSA-2048` + `PSS-SHA256` | `padding.PSS(mgf=MGF1(SHA256()), salt_length=PSS.MAX_LENGTH)` ký trên canonical UTF-8 JSON của **6 trường** (`version`, `cipher`, `original_filename`, `nonce_b64`, `encrypted_session_key_b64`, `ciphertext_b64`) bằng **khóa riêng** người gửi. |
-| Bảo vệ khóa riêng | `PKCS#8` + mật khẩu/salt | Xuất khóa riêng PEM bằng `serialization.BestAvailableEncryption(password.encode("utf-8"))` (PBES2 / PBKDF2-HMAC-SHA256 kèm salt ngẫu nhiên). Không chấp nhận khóa RSA `< 2048` bit hoặc khóa không phải RSA (như ECDSA). |
-| Vệ sinh tên tệp | Chống Path Traversal | Hàm `_sanitize_filename` chuẩn hóa cả `/` và `\` rồi lấy basename (`../../secret/a.pdf` → `a.pdf`; `C:\Users\Alice\f.bin` → `f.bin`; rỗng/`.`/`..` → `khong_ten.bin`). |
+| Ký số (Encrypt-then-Sign) | `RSA-2048` + `PSS-SHA256` | `padding.PSS(mgf=MGF1(SHA256()), salt_length=PSS.MAX_LENGTH)` ký trên canonical JSON (`sort_keys=True, separators=(",",":"), ensure_ascii=True`) của **6 trường** (`version`, `cipher`, `original_filename`, `nonce_b64`, `encrypted_session_key_b64`, `ciphertext_b64`) bằng **khóa riêng** người gửi. *(Lưu ý: tệp `.vault` lưu với `ensure_ascii=False` để hiển thị tên tệp tiếng Việt, nhưng công cụ xác minh độc lập bắt buộc dùng `ensure_ascii=True` khi tái tạo chuỗi ký.)* |
+| Bảo vệ khóa riêng | `PKCS#8` + mật khẩu/salt | Xuất khóa riêng PEM bằng `serialization.BestAvailableEncryption(password.encode("utf-8"))` (PBES2 / PBKDF2-HMAC-SHA256, salt 16 byte, 2.048 vòng mặc định của OpenSSL, AES-256-CBC — nên người dùng cần đặt mật khẩu đủ mạnh). Từ chối khóa RSA `< 2048` bit (ở cả lúc sinh lẫn lúc nạp) và khóa không phải RSA (như ECDSA). |
+| Vệ sinh tên tệp | Chống Path Traversal & ký tự điều khiển | Hàm `_sanitize_filename` loại bỏ ký tự điều khiển ASCII (`\x00`, `\r`, `\n`, `\t`,…), chuẩn hóa cả `/` và `\` rồi lấy basename bằng `PurePosixPath` (`../../secret/a.pdf` → `a.pdf`; `C:\Users\Alice\f.bin` → `f.bin`; rỗng/`.`/`..` → `khong_ten.bin`). |
 
 ### 2.2. Cấu trúc gói tin `.vault` (đúng 7 trường UTF-8 JSON)
 
@@ -61,8 +61,8 @@ hybrid-file-vault/
 ```text
 .vault bytes
   │
-  ├─ Bước 1: Parse JSON + kiểm tra đúng 7 trường, version="1.0", cipher="AES-256-GCM",
-  │          Base64 hợp lệ (validate=True), len(nonce)==12, len(ciphertext)>=16
+  ├─ Bước 1: Parse JSON (từ chối khóa trùng lặp) + kiểm tra đúng 7 trường, version="1.0",
+  │          cipher="AES-256-GCM", Base64 hợp lệ (validate=True), len(nonce)==12, len(ciphertext)>=16
   │          ──► lỗi → MalformedVaultError
   │
   ├─ Bước 2 [LỚP 1]: Load khóa công khai người gửi (lỗi → WrongKeyError)
@@ -118,7 +118,7 @@ from core.exceptions import (
 
 1. **`generate_rsa_keypair(password: str, key_size: int = 2048) -> tuple[bytes, bytes]`**
    - Trả về: `(private_pem, public_pem)`.
-   - Ngoại lệ: `InvalidPasswordError` (mật khẩu rỗng/chỉ có khoảng trắng), `ValueError` (`key_size < 2048`).
+   - Ngoại lệ: `InvalidPasswordError` (mật khẩu rỗng/chỉ có khoảng trắng), `ValueError` (`key_size` không phải số nguyên hoặc `< 2048`).
 2. **`encrypt_and_sign(file_bytes: bytes, filename: str, recipient_pub_pem: bytes, sender_priv_pem: bytes, sender_password: str) -> tuple[bytes, dict]`**
    - Trả về: `(vault_bytes, summary_dict)` với đúng **5 key**:
      - `original_filename` (`str`)
@@ -126,7 +126,7 @@ from core.exceptions import (
      - `vault_size` (`int`)
      - `sha256_plaintext` (`str`)
      - `elapsed_ms` (`float`)
-   - Ngoại lệ: `InvalidPasswordError`, `WrongKeyError`.
+   - Ngoại lệ: `TypeError` (`file_bytes` không phải `bytes`/`bytearray`), `InvalidPasswordError`, `WrongKeyError` (kể cả khóa RSA `< 2048` bit).
 3. **`verify_and_decrypt(vault_bytes: bytes, recipient_priv_pem: bytes, recipient_password: str, sender_pub_pem: bytes) -> dict`**
    - Trả về: `result_dict` với đúng **6 key**:
      - `plaintext_bytes` (`bytes`)
@@ -135,10 +135,10 @@ from core.exceptions import (
      - `integrity_valid` (`bool` — luôn `True` khi không ném lỗi)
      - `sha256_plaintext` (`str`)
      - `elapsed_ms` (`float`)
-   - Ngoại lệ: `MalformedVaultError`, `InvalidSignatureError`, `InvalidPasswordError`, `WrongKeyError`, `IntegrityError`.
+   - Ngoại lệ: `MalformedVaultError`, `InvalidSignatureError`, `InvalidPasswordError`, `WrongKeyError` (kể cả khóa RSA `< 2048` bit), `IntegrityError`.
 4. **`tamper_vault_bytes(vault_bytes: bytes, target: str = "ciphertext") -> bytes`**
-   - `target`: `"ciphertext"` hoặc `"signature"` — lật 1 byte đầu (`b[0] ^ 0xFF`) trong trường Base64 tương ứng nhưng giữ nguyên JSON hợp lệ.
-   - Ngoại lệ: `ValueError` (sai giá trị `target`), `MalformedVaultError` (tệp `.vault` hỏng/thiếu trường).
+   - `target`: `"ciphertext"` hoặc `"signature"` — kiểm tra cấu trúc 7 trường `.vault` hợp lệ rồi lật 1 byte đầu (`b[0] ^ 0xFF`) trong trường Base64 tương ứng nhưng giữ nguyên JSON hợp lệ.
+   - Ngoại lệ: `ValueError` (sai giá trị `target`), `MalformedVaultError` (tệp `.vault` hỏng/thiếu trường/trùng khóa JSON).
 
 ### 3.3. Ví dụ sử dụng nhanh (End-to-End Alice → Bob)
 
@@ -193,14 +193,14 @@ pytest -v
 
 | STT | Tên hàm kiểm thử | Ánh xạ Test Case | Mục tiêu kiểm chứng |
 | :-: | --- | :-: | --- |
-| 1 | `test_encrypt_decrypt_roundtrip` | `TC-01` | Mã hóa/ký số rồi giải mã khôi phục đúng 100% byte gốc, `SHA-256`, cả tệp rỗng `b""` và vệ sinh tên file chống path traversal |
+| 1 | `test_encrypt_decrypt_roundtrip` | `TC-01` | Mã hóa/ký số rồi giải mã khôi phục đúng 100% byte gốc, `SHA-256`, tệp rỗng `b""`, vệ sinh path traversal và loại bỏ ký tự điều khiển (`\r\n\t`) |
 | 2 | `test_nondeterministic_ciphertext` | `TC-02` | Mã hóa cùng bản rõ 2 lần tạo 2 `.vault` khác hoàn toàn (nonce, khóa phiên bọc, bản mã, chữ ký) và không rò rỉ `sha256_plaintext` trong `.vault` |
 | 3 | `test_tamper_ciphertext_fails` | `TC-03` | Lật 1 byte bản mã vẫn giữ JSON hợp lệ và bị lớp 1 `RSA-PSS` chặn ngay (`InvalidSignatureError`) trước khi mở khóa riêng |
 | 4 | `test_tamper_signature_fails` | `TC-04` | Lật 1 byte chữ ký số → `InvalidSignatureError`; `target` không hợp lệ → `ValueError` |
-| 5 | `test_wrong_recipient_key_fails` | `TC-05` | Sai khóa riêng người nhận hoặc PEM sai loại/hỏng → `WrongKeyError`; sai khóa công khai người gửi → `InvalidSignatureError` |
+| 5 | `test_wrong_recipient_key_fails` | `TC-05` | Sai khóa riêng người nhận, PEM sai loại/hỏng hoặc khóa RSA `< 2048` bit → `WrongKeyError`; sai khóa công khai người gửi → `InvalidSignatureError` |
 | 6 | `test_wrong_password_fails` | `TC-06` | Mật khẩu rỗng/sai bị chặn bằng `InvalidPasswordError` ở cả 3 hàm (`generate_rsa_keypair`, `encrypt_and_sign`, `verify_and_decrypt`) |
 | 7 | `test_aesgcm_integrity_tag_fails` | Phòng thủ lớp 2 | Giả lập sửa bản mã hoặc sửa tên file (AAD) rồi tự ký lại hợp lệ bằng khóa người gửi → lớp 2 `AES-256-GCM` vẫn chặn bằng `IntegrityError` |
-| 8 | `test_malformed_vault_fails` | Kiểm tra định dạng | JSON hỏng, thiếu trường, sai `version`/`cipher`, lỗi Base64, sai độ dài nonce → `MalformedVaultError`; kiểm tra phân cấp kế thừa `VaultError` |
+| 8 | `test_malformed_vault_fails` | Kiểm tra định dạng | JSON hỏng, khóa JSON trùng lặp, thiếu trường (gồm cả `tamper_vault_bytes`), sai `version`/`cipher`, lỗi Base64, sai độ dài nonce → `MalformedVaultError`; kiểm tra kiểu `key_size`/`file_bytes` và phân cấp kế thừa `VaultError` |
 
 ---
 
@@ -209,7 +209,7 @@ pytest -v
 File [`report/muc_4_1_4_2.md`](report/muc_4_1_4_2.md) chứa toàn văn sẵn sàng ghép vào bản báo cáo cuối:
 - **Tiêu đề Chương 4:** *Chương 4. Xây dựng giải pháp mã hóa lai Hybrid File Vault và thực nghiệm*.
 - **Mục `4.1`:** Liên hệ Data-in-Transit (`SSL/TLS`, `SSH`, `IPSec/VPN` — *Giáo trình Cơ sở ATTT, mục 4.1.5, tr. 84*), bảng ánh xạ đủ 6 điểm yếu (`2.2.5`, tr. 40–41), 2 vị trí chèn sơ đồ kiến trúc của `TV1` (`Hình 4.1`, `Hình 4.2`), cấu trúc `.vault` 7 trường, phòng thủ 2 lớp và kiến trúc `core/`.
-- **Mục `4.2` *(tách rõ là tài liệu mở rộng ngoài giáo trình PTIT 2018)*:** Hướng mở rộng mã hóa dữ liệu lưu trữ (Data-at-Rest) gồm `XTS-AES-256` (IEEE P1619), `TDE` với kiến trúc khóa 2 tầng `MEK`/`DEK`, `CryptDB` (*Onion Encryption*) và bảng so sánh 4 mô hình.
+- **Mục `4.2` *(tách rõ là tài liệu mở rộng ngoài giáo trình PTIT 2018)*:** Hướng mở rộng mã hóa dữ liệu lưu trữ (Data-at-Rest) gồm `XTS-AES-256` (`IEEE Std 1619-2018`), `TDE` với kiến trúc khóa 2 tầng `MEK`/`DEK`, `CryptDB` (*Onion Encryption*) và bảng so sánh 4 mô hình.
 
 ---
 
