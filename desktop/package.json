@@ -1,0 +1,16 @@
+{
+  "name": "hybrid-file-vault-desktop",
+  "version": "1.0.0",
+  "description": "Hybrid File Vault — Ung dung Windows Desktop ma hoa lai AES-256-GCM + RSA-2048 (OAEP & PSS) chay 100% ngoai tuyen (PTIT CSAT)",
+  "main": "src/main/main.js",
+  "type": "commonjs",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.3"
+  }
+}
