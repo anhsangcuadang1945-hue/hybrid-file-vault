@@ -1,0 +1,73 @@
+name: Build Windows x64 Desktop Vault
+
+on:
+  push:
+    branches:
+      - main
+      - feat/windows-desktop-complete
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-verify-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install Desktop Electron dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Run Python core & cross-interop test suite
+        run: pytest -v
+
+      - name: Run Desktop unit test suite (pre-package)
+        working-directory: desktop
+        run: node --test test/vaultEngine.test.js test/benchmarkRunner.test.js test/ipcHandlers.test.js
+
+      - name: Package HybridFileVault Windows x64 build
+        working-directory: desktop
+        run: node scripts/pack-desktop.js --platform=win32
+
+      - name: Run full Desktop test suite including PE32+ packaging verification
+        working-directory: desktop
+        run: npm test
+
+      - name: Execute packaged HybridFileVault.exe --self-test on Windows
+        shell: pwsh
+        run: |
+          $out = Join-Path (Resolve-Path ".\desktop\release") "windows-ci-selftest.json"
+          $proc = Start-Process -FilePath ".\desktop\release\HybridFileVault-win32-x64\HybridFileVault.exe" -ArgumentList @("--disable-gpu", "--self-test", $out) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "HybridFileVault.exe --self-test exited with code $($proc.ExitCode)" }
+          $json = Get-Content -Raw -Path $out | ConvertFrom-Json
+          if (-not $json.allPassed -or $json.platform -ne "win32" -or $json.arch -ne "x64") {
+            throw "Windows self-test assertion failed: $(Get-Content -Raw -Path $out)"
+          }
+          Get-Content -Raw -Path $out
+
+      - name: Upload Windows x64 portable archive & self-test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: HybridFileVault-win32-x64
+          path: |
+            desktop/release/HybridFileVault-win32-x64-portable.zip
+            desktop/release/windows-ci-selftest.json

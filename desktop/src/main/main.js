@@ -48,6 +48,7 @@ function resolveBenchmarkCandidatePaths() {
   } catch (_err) {
     // Ignore before app ready
   }
+  candidates.push(path.resolve(__dirname, './crypto/default_benchmark_results.json'));
   return candidates;
 }
 

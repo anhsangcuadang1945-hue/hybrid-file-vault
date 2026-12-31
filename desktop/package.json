@@ -7,7 +7,8 @@
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js",
-    "start": "electron ."
+    "start": "electron .",
+    "pack:all": "node scripts/pack-desktop.js"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
