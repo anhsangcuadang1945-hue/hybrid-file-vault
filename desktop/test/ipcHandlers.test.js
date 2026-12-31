@@ -1,13 +1,21 @@
 'use strict';
 
-const { describe, it, after } = require('node:test');
+const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createIpcActions } = require('../src/main/ipcHandlers.js');
+const { WrongKeyError } = require('../src/main/crypto/errors.js');
+const { validateBenchmarkSchema } = require('../src/main/crypto/benchmarkRunner.js');
+const {
+  createIpcActions,
+  formatVaultErrorVi,
+  inferDecryptFailedStep,
+  sanitizeWindowsFilename,
+  sanitizeSaveDefaultPath,
+} = require('../src/main/ipcHandlers.js');
 
 function assertNoStackLeak(res) {
   assert.equal(res.ok, false);
@@ -28,12 +36,6 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     return dir;
   }
 
-  after(() => {
-    for (const dir of tempDirs) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   const repoBenchmarkPath = path.resolve(__dirname, '../../benchmark/benchmark_results.json');
   const actions = createIpcActions({ benchmarkPaths: [repoBenchmarkPath] });
 
@@ -41,33 +43,13 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
   let bob;
   let eve;
 
-  it('generateKeypair, checkPassword, and inspectPublicKey return structured data and validate inputs safely', async () => {
-    const pwWeak = await actions.checkPassword({ password: 'abc' });
-    assert.equal(pwWeak.ok, true);
-    assert.equal(pwWeak.data.meets_basic_ptit, false);
-    assert.equal(pwWeak.data.meets_admin_ptit, false);
-
-    const pwAdmin = await actions.checkPassword({ password: 'Ptit@2026!Secure' });
-    assert.equal(pwAdmin.ok, true);
-    assert.equal(pwAdmin.data.meets_basic_ptit, true);
-    assert.equal(pwAdmin.data.meets_admin_ptit, true);
-    assert.equal(pwAdmin.data.groups, 4);
-
-    const emptyPwRes = await actions.generateKeypair({ ownerName: 'Alice', password: '   ', keySize: 2048 });
-    assertNoStackLeak(emptyPwRes);
-    assert.equal(emptyPwRes.errorCode, 'InvalidPasswordError');
-
+  before(async () => {
     const aliceRes = await actions.generateKeypair({
       ownerName: 'Alice Nguyễn',
       password: 'Alice@2026!Pass',
       keySize: 2048,
     });
     assert.equal(aliceRes.ok, true);
-    assert.equal(aliceRes.data.ownerSlug, 'alice_nguyen');
-    assert.equal(aliceRes.data.privateFilename, 'alice_nguyen_private.pem');
-    assert.equal(aliceRes.data.publicFilename, 'alice_nguyen_public.pem');
-    assert.match(aliceRes.data.fingerprint.sha256_hex, /^[0-9a-f]{64}$/);
-    assert.equal(aliceRes.data.fingerprint.key_size, 2048);
     alice = aliceRes.data;
 
     const bobRes = await actions.generateKeypair({
@@ -85,6 +67,35 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     });
     assert.equal(eveRes.ok, true);
     eve = eveRes.data;
+  });
+
+  after(() => {
+    for (const dir of tempDirs) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('generateKeypair, checkPassword, and inspectPublicKey return structured data and validate inputs safely', async () => {
+    const pwWeak = await actions.checkPassword({ password: 'abc' });
+    assert.equal(pwWeak.ok, true);
+    assert.equal(pwWeak.data.meets_basic_ptit, false);
+    assert.equal(pwWeak.data.meets_admin_ptit, false);
+
+    const pwAdmin = await actions.checkPassword({ password: 'Ptit@2026!Secure' });
+    assert.equal(pwAdmin.ok, true);
+    assert.equal(pwAdmin.data.meets_basic_ptit, true);
+    assert.equal(pwAdmin.data.meets_admin_ptit, true);
+    assert.equal(pwAdmin.data.groups, 4);
+
+    const emptyPwRes = await actions.generateKeypair({ ownerName: 'Alice', password: '   ', keySize: 2048 });
+    assertNoStackLeak(emptyPwRes);
+    assert.equal(emptyPwRes.errorCode, 'InvalidPasswordError');
+
+    assert.equal(alice.ownerSlug, 'alice_nguyen');
+    assert.equal(alice.privateFilename, 'alice_nguyen_private.pem');
+    assert.equal(alice.publicFilename, 'alice_nguyen_public.pem');
+    assert.match(alice.fingerprint.sha256_hex, /^[0-9a-f]{64}$/);
+    assert.equal(alice.fingerprint.key_size, 2048);
 
     // Inspect public key from PEM text, Base64 PEM, and disk filePath
     const inspectText = await actions.inspectPublicKey({ pemTextOrBase64: bob.publicPemText });
@@ -110,14 +121,14 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(badInspect.errorCode, 'WrongKeyError');
   });
 
-  it('encryptFile and decryptVault support both disk paths and Base64 payloads (including Vietnamese & 0-byte files)', async () => {
+  it('encryptFile, decryptVault, and tamperVault support Uint8Array binary transfer, disk paths, and Base64 inputs without unused vaultText', async () => {
     const dir = makeTempDir();
     const payloadBuf = Buffer.from('Nội dung mật báo cáo PTIT CSAT 2026 — \x00\x01\xff', 'utf8');
     const expectedSha = crypto.createHash('sha256').update(payloadBuf).digest('hex');
     const inputPath = path.join(dir, 'Báo cáo mật_2026.pdf');
     fs.writeFileSync(inputPath, payloadBuf);
 
-    // Encrypt from disk path
+    // Encrypt from disk path -> returns binary Uint8Array and omits unused vaultText
     const encRes = await actions.encryptFile({
       filePath: inputPath,
       recipientPubPem: bob.publicPemText,
@@ -125,28 +136,63 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
       senderPassword: 'Alice@2026!Pass',
     });
     assert.equal(encRes.ok, true);
+    assert.ok(encRes.data.vaultBytes instanceof Uint8Array);
+    assert.equal(Buffer.isBuffer(encRes.data.vaultBytes), false);
+    assert.equal('vaultText' in encRes.data, false, 'encryptFile must not include unused vaultText');
     assert.equal(encRes.data.summary.original_filename, 'Báo cáo mật_2026.pdf');
     assert.equal(encRes.data.summary.plaintext_size, payloadBuf.length);
     assert.equal(encRes.data.summary.sha256_plaintext, expectedSha);
     assert.equal(encRes.data.suggestedVaultFilename, 'Báo cáo mật_2026.pdf.vault');
 
-    // Decrypt from Base64 payload
+    // Decrypt directly from Uint8Array binary payload
+    const decU8 = await actions.decryptVault({
+      vaultBytes: encRes.data.vaultBytes,
+      recipientPrivPem: bob.privatePemText,
+      recipientPassword: 'Bob@2026!Password',
+      senderPubPem: alice.publicPemText,
+    });
+    assert.equal(decU8.ok, true);
+    assert.ok(decU8.data.plaintextBytes instanceof Uint8Array);
+    assert.equal(Buffer.isBuffer(decU8.data.plaintextBytes), false);
+    assert.equal(decU8.data.signature_valid, true);
+    assert.equal(decU8.data.integrity_valid, true);
+    assert.equal(decU8.data.filename, 'Báo cáo mật_2026.pdf');
+    assert.equal(decU8.data.sha256_plaintext, expectedSha);
+    assert.deepEqual(Buffer.from(decU8.data.plaintextBytes), payloadBuf);
+
+    // Encrypt & decrypt directly from Uint8Array input
+    const u8Sample = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
+    const encU8 = await actions.encryptFile({
+      fileBytes: u8Sample,
+      fileName: 'binary_roundtrip.bin',
+      recipientPubPem: bob.publicPemText,
+      senderPrivPem: alice.privatePemText,
+      senderPassword: 'Alice@2026!Pass',
+    });
+    assert.equal(encU8.ok, true);
+    assert.ok(encU8.data.vaultBytes instanceof Uint8Array);
+    const decU8Roundtrip = await actions.decryptVault({
+      vaultBytes: encU8.data.vaultBytes,
+      recipientPrivPem: bob.privatePemText,
+      recipientPassword: 'Bob@2026!Password',
+      senderPubPem: alice.publicPemText,
+    });
+    assert.equal(decU8Roundtrip.ok, true);
+    assert.deepEqual(decU8Roundtrip.data.plaintextBytes, u8Sample);
+
+    // Decrypt from Base64 input (backward compatibility)
     const decB64 = await actions.decryptVault({
-      vaultBytesBase64: encRes.data.vaultBytesBase64,
+      vaultBytesBase64: Buffer.from(encRes.data.vaultBytes).toString('base64'),
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'Bob@2026!Password',
       senderPubPem: alice.publicPemText,
     });
     assert.equal(decB64.ok, true);
-    assert.equal(decB64.data.signature_valid, true);
-    assert.equal(decB64.data.integrity_valid, true);
-    assert.equal(decB64.data.filename, 'Báo cáo mật_2026.pdf');
-    assert.equal(decB64.data.sha256_plaintext, expectedSha);
-    assert.deepEqual(Buffer.from(decB64.data.plaintextBytesBase64, 'base64'), payloadBuf);
+    assert.deepEqual(Buffer.from(decB64.data.plaintextBytes), payloadBuf);
 
     // Decrypt from disk vaultPath
     const vaultPath = path.join(dir, 'sample.vault');
-    fs.writeFileSync(vaultPath, Buffer.from(encRes.data.vaultBytesBase64, 'base64'));
+    fs.writeFileSync(vaultPath, encRes.data.vaultBytes);
     const decDisk = await actions.decryptVault({
       vaultPath,
       recipientPrivPem: bob.privatePemText,
@@ -156,43 +202,64 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(decDisk.ok, true);
     assert.equal(decDisk.data.sha256_plaintext, expectedSha);
 
-    // Empty 0-byte file via Base64 ""
-    const encEmpty = await actions.encryptFile({
+    // Tamper returns Uint8Array and omits unused vaultText
+    const tamperRes = await actions.tamperVault({
+      vaultBytes: encRes.data.vaultBytes,
+      mode: 'layer1',
+      target: 'ciphertext',
+    });
+    assert.equal(tamperRes.ok, true);
+    assert.ok(tamperRes.data.vaultBytes instanceof Uint8Array);
+    assert.equal('vaultText' in tamperRes.data, false, 'tamperVault must not include unused vaultText');
+
+    // Empty 0-byte file via Uint8Array(0) and Base64 ""
+    const encEmptyU8 = await actions.encryptFile({
+      fileBytes: new Uint8Array(0),
+      fileName: 'tep_rong_u8.txt',
+      recipientPubPem: bob.publicPemText,
+      senderPrivPem: alice.privatePemText,
+      senderPassword: 'Alice@2026!Pass',
+    });
+    assert.equal(encEmptyU8.ok, true);
+    assert.equal(encEmptyU8.data.summary.plaintext_size, 0);
+
+    const decEmptyU8 = await actions.decryptVault({
+      vaultBytes: encEmptyU8.data.vaultBytes,
+      recipientPrivPem: bob.privatePemText,
+      recipientPassword: 'Bob@2026!Password',
+      senderPubPem: alice.publicPemText,
+    });
+    assert.equal(decEmptyU8.ok, true);
+    assert.equal(decEmptyU8.data.plaintextSize, 0);
+    assert.ok(decEmptyU8.data.plaintextBytes instanceof Uint8Array);
+    assert.equal(decEmptyU8.data.plaintextBytes.byteLength, 0);
+
+    const encEmptyB64 = await actions.encryptFile({
       fileBytesBase64: '',
       fileName: 'tep_rong.txt',
       recipientPubPem: bob.publicPemText,
       senderPrivPem: alice.privatePemText,
       senderPassword: 'Alice@2026!Pass',
     });
-    assert.equal(encEmpty.ok, true);
-    assert.equal(encEmpty.data.summary.plaintext_size, 0);
-
-    const decEmpty = await actions.decryptVault({
-      vaultBytesBase64: encEmpty.data.vaultBytesBase64,
-      recipientPrivPem: bob.privatePemText,
-      recipientPassword: 'Bob@2026!Password',
-      senderPubPem: alice.publicPemText,
-    });
-    assert.equal(decEmpty.ok, true);
-    assert.equal(decEmpty.data.plaintextSize, 0);
-    assert.equal(decEmpty.data.plaintextBytesBase64, '');
+    assert.equal(encEmptyB64.ok, true);
+    assert.equal(encEmptyB64.data.summary.plaintext_size, 0);
   });
 
-  it('maps all 5 VaultError subclasses and ValidationError cleanly without uncaught rejections', async () => {
+  it('maps all 5 VaultError subclasses, Step-2/Step-3/Step-4 WrongKeyError attribution, and ValidationError cleanly', async () => {
     const sampleBuf = Buffer.from('Tài liệu kiểm thử 5 lớp ngoại lệ PTIT', 'utf8');
     const encRes = await actions.encryptFile({
-      fileBytesBase64: sampleBuf.toString('base64'),
+      fileBytes: new Uint8Array(sampleBuf),
       fileName: 'kiem_thu.txt',
       recipientPubPem: bob.publicPemText,
       senderPrivPem: alice.privatePemText,
       senderPassword: 'Alice@2026!Pass',
     });
     assert.equal(encRes.ok, true);
-    const validVaultB64 = encRes.data.vaultBytesBase64;
+    const validVaultBytes = encRes.data.vaultBytes;
 
-    // 1. InvalidPasswordError (on decrypt)
+    // 1. InvalidPasswordError (Step 3)
     const wrongPw = await actions.decryptVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'WRONG-PASSWORD',
       senderPubPem: alice.publicPemText,
@@ -201,9 +268,43 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(wrongPw.errorCode, 'InvalidPasswordError');
     assert.equal(wrongPw.failedStep, 3);
 
-    // 2. WrongKeyError (Eve tries to unwrap Bob's session key)
+    // 2a. WrongKeyError Step 2 (invalid sender public key)
+    const badSenderPub = await actions.decryptVault({
+      vaultBytes: validVaultBytes,
+      recipientPrivPem: bob.privatePemText,
+      recipientPassword: 'Bob@2026!Password',
+      senderPubPem: 'NOT-A-PUBLIC-KEY',
+    });
+    assertNoStackLeak(badSenderPub);
+    assert.equal(badSenderPub.errorCode, 'WrongKeyError');
+    assert.equal(badSenderPub.failedStep, 2);
+
+    // 2b. WrongKeyError Step 3 (malformed PBES2 / EncryptedPrivateKeyInfo whose message does NOT mention "khóa riêng")
+    const malformedEpkiDer = Buffer.from([0x30, 0x03, 0x02, 0x01, 0x00]); // SEQUENCE { INTEGER 0 }
+    const malformedEpkiPem =
+      `-----BEGIN ENCRYPTED PRIVATE KEY-----\n${malformedEpkiDer.toString('base64')}\n-----END ENCRYPTED PRIVATE KEY-----\n`;
+    const malformedPrivRes = await actions.decryptVault({
+      vaultBytes: validVaultBytes,
+      recipientPrivPem: malformedEpkiPem,
+      recipientPassword: 'Bob@2026!Password',
+      senderPubPem: alice.publicPemText,
+    });
+    assertNoStackLeak(malformedPrivRes);
+    assert.equal(malformedPrivRes.errorCode, 'WrongKeyError');
+    assert.equal(malformedPrivRes.failedStep, 3);
+
+    // Direct attribution assertions for Step 2, Step 3 (PBES2/EPKI), and Step 4 (session key unwrap)
+    assert.equal(inferDecryptFailedStep(new WrongKeyError('Tệp khóa công khai PEM không hợp lệ.')), 2);
+    assert.equal(inferDecryptFailedStep(new WrongKeyError('Tham số PBES2 không hợp lệ.')), 3);
+    assert.equal(inferDecryptFailedStep(new WrongKeyError('Cấu trúc EncryptedPrivateKeyInfo không hợp lệ.')), 3);
+    assert.equal(
+      inferDecryptFailedStep(new WrongKeyError('Không thể giải mã khóa phiên: sai khóa riêng người nhận.')),
+      4
+    );
+
+    // 2c. WrongKeyError Step 4 (Eve tries to unwrap Bob's session key)
     const wrongKey = await actions.decryptVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       recipientPrivPem: eve.privatePemText,
       recipientPassword: 'Eve@2026!Password',
       senderPubPem: alice.publicPemText,
@@ -214,7 +315,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
 
     // 3. InvalidSignatureError (Layer 1 tamper on ciphertext & signature — fails BEFORE Step 3!)
     const tamperL1Ct = await actions.tamperVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       mode: 'layer1',
       target: 'ciphertext',
     });
@@ -222,7 +323,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(tamperL1Ct.data.expectedErrorCode, 'InvalidSignatureError');
 
     const decL1Ct = await actions.decryptVault({
-      vaultBytesBase64: tamperL1Ct.data.vaultBytesBase64,
+      vaultBytes: tamperL1Ct.data.vaultBytes,
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'EVEN-WRONG-BOB-PASSWORD',
       senderPubPem: alice.publicPemText,
@@ -232,13 +333,13 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(decL1Ct.failedStep, 2);
 
     const tamperL1Sig = await actions.tamperVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       mode: 'layer1',
       target: 'signature',
     });
     assert.equal(tamperL1Sig.ok, true);
     const decL1Sig = await actions.decryptVault({
-      vaultBytesBase64: tamperL1Sig.data.vaultBytesBase64,
+      vaultBytes: tamperL1Sig.data.vaultBytes,
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'Bob@2026!Password',
       senderPubPem: alice.publicPemText,
@@ -249,7 +350,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
 
     // 4. IntegrityError (Layer 2 tamper on ciphertext AND on AAD filename, re-signed by Alice)
     const tamperL2Ct = await actions.tamperVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       mode: 'layer2',
       target: 'ciphertext',
       senderPrivPem: alice.privatePemText,
@@ -259,7 +360,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(tamperL2Ct.data.expectedErrorCode, 'IntegrityError');
 
     const decL2Ct = await actions.decryptVault({
-      vaultBytesBase64: tamperL2Ct.data.vaultBytesBase64,
+      vaultBytes: tamperL2Ct.data.vaultBytes,
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'Bob@2026!Password',
       senderPubPem: alice.publicPemText,
@@ -269,7 +370,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(decL2Ct.failedStep, 5);
 
     const tamperL2Aad = await actions.tamperVault({
-      vaultBytesBase64: validVaultB64,
+      vaultBytes: validVaultBytes,
       mode: 'layer2',
       target: 'aad',
       senderPrivPem: alice.privatePemText,
@@ -278,7 +379,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     });
     assert.equal(tamperL2Aad.ok, true);
     const decL2Aad = await actions.decryptVault({
-      vaultBytesBase64: tamperL2Aad.data.vaultBytesBase64,
+      vaultBytes: tamperL2Aad.data.vaultBytes,
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'Bob@2026!Password',
       senderPubPem: alice.publicPemText,
@@ -289,7 +390,7 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
 
     // 5. MalformedVaultError (corrupted JSON)
     const malformed = await actions.decryptVault({
-      vaultBytesBase64: Buffer.from('{not valid json', 'utf8').toString('base64'),
+      vaultBytes: new Uint8Array(Buffer.from('{not valid json', 'utf8')),
       recipientPrivPem: bob.privatePemText,
       recipientPassword: 'Bob@2026!Password',
       senderPubPem: alice.publicPemText,
@@ -317,13 +418,13 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(missingFile.errorCode, 'ValidationError');
   });
 
-  it('enforces maxFileBytes RAM guard BEFORE reading disk files or decoding Base64 payloads', async () => {
+  it('enforces maxFileBytes RAM guard and maps ERR_STRING_TOO_LONG cleanly to FileTooLargeError', async () => {
     const dir = makeTempDir();
     const guarded = createIpcActions({ maxFileBytes: 1024 });
 
     // Small file (100 bytes) STILL succeeds even though RSA-2048 PEM keys are ~1.8 KB
     const smallRes = await guarded.encryptFile({
-      fileBytesBase64: Buffer.alloc(100, 0x41).toString('base64'),
+      fileBytes: new Uint8Array(100).fill(0x41),
       fileName: 'small.bin',
       recipientPubPem: bob.publicPemText,
       senderPrivPem: alice.privatePemText,
@@ -331,19 +432,21 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     });
     assert.equal(smallRes.ok, true);
 
-    // Oversized Base64 payload (> 1024 bytes) rejected cleanly with FileTooLargeError
-    const bigB64 = Buffer.alloc(2048, 0x42).toString('base64');
-    const encBigB64 = await guarded.encryptFile({
-      fileBytesBase64: bigB64,
+    // Oversized Uint8Array payload (> 1024 bytes) rejected cleanly with FileTooLargeError
+    const bigU8 = new Uint8Array(2048).fill(0x42);
+    const encBigU8 = await guarded.encryptFile({
+      fileBytes: bigU8,
       fileName: 'big.bin',
       recipientPubPem: bob.publicPemText,
       senderPrivPem: alice.privatePemText,
       senderPassword: 'Alice@2026!Pass',
     });
-    assertNoStackLeak(encBigB64);
-    assert.equal(encBigB64.errorCode, 'FileTooLargeError');
-    assert.match(encBigB64.messageVi, /RAM|vượt quá/i);
+    assertNoStackLeak(encBigU8);
+    assert.equal(encBigU8.errorCode, 'FileTooLargeError');
+    assert.match(encBigU8.messageVi, /RAM|vượt quá/i);
 
+    // Oversized Base64 payload (> 1024 bytes) rejected cleanly with FileTooLargeError
+    const bigB64 = Buffer.alloc(2048, 0x42).toString('base64');
     const decBigB64 = await guarded.decryptVault({
       vaultBytesBase64: bigB64,
       recipientPrivPem: bob.privatePemText,
@@ -382,9 +485,39 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     });
     assertNoStackLeak(tamperBigDisk);
     assert.equal(tamperBigDisk.errorCode, 'FileTooLargeError');
+
+    // Defense-in-depth: V8 ERR_STRING_TOO_LONG RangeError maps to FileTooLargeError with Vietnamese message
+    const v8StrErr = new RangeError('Cannot create a string longer than 0x1fffffe8 characters');
+    v8StrErr.code = 'ERR_STRING_TOO_LONG';
+    const mapped = formatVaultErrorVi(v8StrErr);
+    assert.equal(mapped.errorCode, 'FileTooLargeError');
+    assert.match(mapped.messageVi, /vượt quá giới hạn/i);
+    assert.ok(!mapped.messageVi.includes('Cannot create a string'));
+    assert.ok(!mapped.messageVi.includes('0x1fffffe8'));
   });
 
-  it('runAvalanche and getBenchmark return accurate TV3 and TV2 results', async () => {
+  it('sanitizes Windows-illegal filename characters and reserved device names for dialog:saveFile defaultPath', () => {
+    assert.equal(sanitizeWindowsFilename('report:2026<final>?.pdf'), 'report_2026_final__.pdf');
+    assert.equal(sanitizeWindowsFilename('a/b\\c*d|e"f.txt'), 'a_b_c_d_e_f.txt');
+    assert.equal(sanitizeWindowsFilename('CON'), '_CON');
+    assert.equal(sanitizeWindowsFilename('con.txt'), '_con.txt');
+    assert.equal(sanitizeWindowsFilename('PRN.vault'), '_PRN.vault');
+    assert.equal(sanitizeWindowsFilename('aux.tar.gz'), '_aux.tar.gz');
+    assert.equal(sanitizeWindowsFilename('NUL'), '_NUL');
+    assert.equal(sanitizeWindowsFilename('COM1.pdf'), '_COM1.pdf');
+    assert.equal(sanitizeWindowsFilename('lpt9.docx'), '_lpt9.docx');
+    assert.equal(sanitizeWindowsFilename('Báo cáo mật_2026.pdf'), 'Báo cáo mật_2026.pdf');
+    assert.equal(sanitizeWindowsFilename('trailing...   '), 'trailing');
+    assert.equal(sanitizeWindowsFilename('...'), 'tep_luu.bin');
+
+    assert.equal(sanitizeWindowsFilename('CON .txt'), '_CON .txt');
+    assert.equal(sanitizeSaveDefaultPath(''), undefined);
+    assert.equal(sanitizeSaveDefaultPath('COM9.vault'), '_COM9.vault');
+    assert.equal(sanitizeSaveDefaultPath('/tmp/NUL.txt'), path.join('/tmp', '_NUL.txt'));
+    assert.equal(sanitizeSaveDefaultPath('/tmp/bad:file?.txt'), path.join('/tmp', 'bad_file_.txt'));
+  });
+
+  it('runAvalanche and worker-backed getBenchmark return accurate TV3 and TV2 results and stream progress events', async () => {
     const avRes = await actions.runAvalanche({
       textA: 'An toan thong tin 2026',
       textB: 'An toan thong tin 2027',
@@ -420,13 +553,38 @@ describe('Electron Main IPC Actions (Task 5 — Strict TDD)', () => {
     assert.equal(benchEmpty.data.benchmark, null);
     assert.equal(typeof benchEmpty.data.currentEnvironment.cpu, 'string');
 
+    // Worker-backed live benchmark streams progress events cleanly without blocking event loop
+    const progressEvents = [];
+    const benchLive = await actions.getBenchmark({
+      runLive: true,
+      preset: 'quick',
+      sizesMb: [0.1],
+      runsPerCase: 1,
+      runsPerCase190b: 5,
+      onProgress: (evt) => progressEvents.push(evt),
+    });
+    assert.equal(benchLive.ok, true);
+    assert.equal(benchLive.data.source, 'live');
+    assert.equal(benchLive.data.preset, 'quick');
+    assert.equal(validateBenchmarkSchema(benchLive.data.benchmark), true);
+    assert.equal(benchLive.data.benchmark.file_benchmarks.length, 4);
+    assert.equal(benchLive.data.benchmark.hybrid_comparison_190b.length, 2);
+    assert.equal(progressEvents.length, 6);
+    assert.deepEqual(
+      progressEvents.map((e) => e.step),
+      [1, 2, 3, 4, 5, 6]
+    );
+    assert.ok(progressEvents.every((e) => e.totalSteps === 6));
+    assert.equal(progressEvents[0].phase, 'symmetric');
+    assert.equal(progressEvents[5].phase, 'hybrid_190b');
+
     // Invalid live preset fails cleanly with ValidationError
     const badPreset = await actions.getBenchmark({ runLive: true, preset: 'ultra_invalid' });
     assertNoStackLeak(badPreset);
     assert.equal(badPreset.errorCode, 'ValidationError');
   });
 
-  it('runSelfTest executes full end-to-end verification and returns allPassed === true', async () => {
+  it('runSelfTest executes full end-to-end verification (including worker benchmark) and returns allPassed === true', async () => {
     const selfTest = await actions.runSelfTest();
     assert.equal(selfTest.ok, true);
     assert.equal(selfTest.data.allPassed, true);

@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
+const { Worker } = require('node:worker_threads');
 
 const {
   VaultError,
@@ -30,13 +31,14 @@ const {
 
 const {
   getEnvironmentInfo,
-  runBenchmarks,
   validateBenchmarkSchema,
   loadSavedBenchmarks,
 } = require('./crypto/benchmarkRunner.js');
 
 const DEFAULT_MAX_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_PEM_BYTES = 1024 * 1024;
+const BENCHMARK_WORKER_PATH = path.join(__dirname, 'benchmarkWorker.js');
+const WINDOWS_RESERVED_FILENAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 class FileTooLargeError extends Error {
   constructor(message) {
@@ -67,6 +69,115 @@ function sanitizeOwnerSlug(ownerName) {
     .replace(/^_+|_+$/g, '')
     .toLowerCase();
   return slug || 'nguoi_dung';
+}
+
+function sanitizeWindowsFilename(name, fallback = 'tep_luu.bin') {
+  if (typeof name !== 'string') {
+    return fallback;
+  }
+  let cleaned = '';
+  for (let i = 0; i < name.length; i += 1) {
+    const code = name.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += name[i];
+    }
+  }
+  cleaned = cleaned.replace(/[<>:"/\\|?*]/g, '_');
+  cleaned = cleaned.replace(/[\s.]+$/g, '').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return fallback;
+  }
+  const dotIdx = cleaned.indexOf('.');
+  const stem = dotIdx >= 0 ? cleaned.slice(0, dotIdx) : cleaned;
+  const ext = dotIdx >= 0 ? cleaned.slice(dotIdx) : '';
+  if (WINDOWS_RESERVED_FILENAME_RE.test(stem.trim())) {
+    cleaned = `_${stem}${ext}`;
+  }
+  return cleaned;
+}
+
+function sanitizeSaveDefaultPath(rawDefaultPath) {
+  if (typeof rawDefaultPath !== 'string' || rawDefaultPath.trim().length === 0) {
+    return undefined;
+  }
+  const isWinAbs = /^[A-Za-z]:[\\/]/.test(rawDefaultPath);
+  const isPosixAbs = rawDefaultPath.startsWith('/');
+  if (isWinAbs || isPosixAbs) {
+    const dir = path.dirname(rawDefaultPath);
+    const base = path.basename(rawDefaultPath);
+    return path.join(dir, sanitizeWindowsFilename(base));
+  }
+  return sanitizeWindowsFilename(rawDefaultPath);
+}
+
+function toCleanUint8Array(buf) {
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+    return new Uint8Array(buf.buffer, 0, buf.byteLength);
+  }
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return copy;
+}
+
+function runBenchmarksInWorker(config, onProgress) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = new Worker(BENCHMARK_WORKER_PATH, {
+      workerData: {
+        sizesMb: config.sizesMb,
+        runsPerCase: config.runsPerCase,
+        runsPerCase190b: config.runsPerCase190b,
+      },
+    });
+
+    const finishResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    worker.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'progress') {
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress(msg.payload);
+          } catch (_cbErr) {
+            // Ignore progress listener errors so worker can complete cleanly
+          }
+        }
+      } else if (msg.type === 'result') {
+        finishResolve(msg.data);
+      } else if (msg.type === 'error') {
+        let err;
+        if (msg.name === 'RangeError') {
+          err = new RangeError(msg.message);
+        } else if (msg.name === 'TypeError') {
+          err = new TypeError(msg.message);
+        } else {
+          err = new Error(msg.message || 'Lỗi khi chạy benchmark trong worker.');
+          if (msg.name) err.name = msg.name;
+        }
+        if (msg.code) err.code = msg.code;
+        finishReject(err);
+      }
+    });
+
+    worker.on('error', (err) => {
+      finishReject(err);
+    });
+
+    worker.on('exit', (code) => {
+      if (!settled) {
+        finishReject(new Error(`Tiến trình worker benchmark kết thúc bất ngờ (mã ${code}).`));
+      }
+    });
+  });
 }
 
 function formatSizeVi(bytes) {
@@ -140,6 +251,14 @@ function formatVaultErrorVi(err) {
       messageVi: `Lỗi xử lý mật mã Hybrid File Vault: ${detail}`,
     };
   }
+  if (err && typeof err === 'object' && err.code === 'ERR_STRING_TOO_LONG') {
+    return {
+      errorCode: 'FileTooLargeError',
+      messageVi:
+        'Kích thước dữ liệu vượt quá giới hạn chuỗi của bộ nhớ xử lý. ' +
+        'Vui lòng chọn tệp nhỏ hơn hoặc truyền trực tiếp dữ liệu nhị phân / đường dẫn tệp trên đĩa.',
+    };
+  }
   if (err instanceof RangeError || err instanceof TypeError) {
     return {
       errorCode: 'ValidationError',
@@ -186,10 +305,7 @@ function inferDecryptFailedStep(err) {
     if (msg.includes('khóa phiên')) {
       return 4;
     }
-    if (msg.includes('khóa riêng')) {
-      return 3;
-    }
-    return 4;
+    return 3;
   }
   if (err instanceof IntegrityError) {
     return 5;
@@ -211,7 +327,7 @@ function estimateBase64DecodedBytes(b64String) {
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - pad);
 }
 
-function readDataBuffer({ filePath, bytesBase64, maxFileBytes, fieldLabel }) {
+function readDataBuffer({ filePath, bytes, bytesBase64, maxFileBytes, fieldLabel }) {
   if (typeof filePath === 'string' && filePath.trim().length > 0) {
     let stat;
     try {
@@ -240,15 +356,28 @@ function readDataBuffer({ filePath, bytesBase64, maxFileBytes, fieldLabel }) {
     };
   }
 
-  if (Buffer.isBuffer(bytesBase64) || bytesBase64 instanceof Uint8Array) {
-    if (bytesBase64.length > maxFileBytes) {
+  if (Buffer.isBuffer(bytes) || bytes instanceof Uint8Array) {
+    if (bytes.byteLength > maxFileBytes) {
       throw new FileTooLargeError(
-        `Kích thước ${fieldLabel} (${formatSizeVi(bytesBase64.length)}) vượt quá giới hạn xử lý trong RAM ` +
+        `Kích thước ${fieldLabel} (${formatSizeVi(bytes.byteLength)}) vượt quá giới hạn xử lý trong RAM ` +
           `(${formatSizeVi(maxFileBytes)}) của phiên bản 1.0.`
       );
     }
     return {
-      buffer: Buffer.from(bytesBase64),
+      buffer: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      inferredName: null,
+    };
+  }
+
+  if (Buffer.isBuffer(bytesBase64) || bytesBase64 instanceof Uint8Array) {
+    if (bytesBase64.byteLength > maxFileBytes) {
+      throw new FileTooLargeError(
+        `Kích thước ${fieldLabel} (${formatSizeVi(bytesBase64.byteLength)}) vượt quá giới hạn xử lý trong RAM ` +
+          `(${formatSizeVi(maxFileBytes)}) của phiên bản 1.0.`
+      );
+    }
+    return {
+      buffer: Buffer.from(bytesBase64.buffer, bytesBase64.byteOffset, bytesBase64.byteLength),
       inferredName: null,
     };
   }
@@ -441,6 +570,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
     try {
       const {
         filePath,
+        fileBytes,
         fileBytesBase64,
         fileName,
         recipientPubPem,
@@ -450,8 +580,9 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         senderPassword = '',
       } = payload || {};
 
-      const { buffer: fileBytes, inferredName } = readDataBuffer({
+      const { buffer: fileBytesBuf, inferredName } = readDataBuffer({
         filePath,
+        bytes: fileBytes,
         bytesBase64: fileBytesBase64,
         maxFileBytes: effectiveMaxBytes,
         fieldLabel: 'tệp bản rõ',
@@ -477,7 +608,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
           : inferredName || 'khong_ten.bin';
 
       const { vaultBytes, summary } = encryptAndSign(
-        fileBytes,
+        fileBytesBuf,
         effectiveName,
         recipientPubBuf,
         senderPrivBuf,
@@ -488,8 +619,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
       return {
         ok: true,
         data: {
-          vaultBytesBase64: vaultBytes.toString('base64'),
-          vaultText: vaultBytes.toString('utf8'),
+          vaultBytes: toCleanUint8Array(vaultBytes),
           suggestedVaultFilename: `${summary.original_filename}.vault`,
           summary,
           recipientFingerprint,
@@ -504,6 +634,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
     try {
       const {
         vaultPath,
+        vaultBytes,
         vaultBytesBase64,
         recipientPrivPem,
         recipientPrivPath,
@@ -512,8 +643,9 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         senderPubPath,
       } = payload || {};
 
-      const { buffer: vaultBytes } = readDataBuffer({
+      const { buffer: vaultBytesBuf } = readDataBuffer({
         filePath: vaultPath,
+        bytes: vaultBytes,
         bytesBase64: vaultBytesBase64,
         maxFileBytes: effectiveMaxBytes,
         fieldLabel: 'gói tin .vault',
@@ -533,13 +665,13 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         allowBase64Pem: true,
       });
 
-      const res = verifyAndDecrypt(vaultBytes, recipientPrivBuf, recipientPassword, senderPubBuf);
+      const res = verifyAndDecrypt(vaultBytesBuf, recipientPrivBuf, recipientPassword, senderPubBuf);
       const senderFingerprint = computePublicKeyFingerprint(senderPubBuf);
 
       return {
         ok: true,
         data: {
-          plaintextBytesBase64: res.plaintext_bytes.toString('base64'),
+          plaintextBytes: toCleanUint8Array(res.plaintext_bytes),
           plaintextSize: res.plaintext_bytes.length,
           filename: res.filename,
           signature_valid: res.signature_valid,
@@ -559,6 +691,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
     try {
       const {
         vaultPath,
+        vaultBytes,
         vaultBytesBase64,
         mode = 'layer1',
         target = 'ciphertext',
@@ -568,8 +701,9 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         newFilename = 'tai_lieu_gia_mao_aad.pdf',
       } = payload || {};
 
-      const { buffer: vaultBytes } = readDataBuffer({
+      const { buffer: vaultBytesBuf } = readDataBuffer({
         filePath: vaultPath,
+        bytes: vaultBytes,
         bytesBase64: vaultBytesBase64,
         maxFileBytes: effectiveMaxBytes,
         fieldLabel: 'gói tin .vault gốc',
@@ -583,7 +717,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         if (target !== 'ciphertext' && target !== 'signature') {
           throw new ValidationError("Mục tiêu Lớp 1 chỉ chấp nhận 'ciphertext' hoặc 'signature'.");
         }
-        tampered = tamperVaultBytes(vaultBytes, target);
+        tampered = tamperVaultBytes(vaultBytesBuf, target);
         suggestedFilename =
           target === 'signature' ? 'tampered_signature.vault' : 'tampered_ciphertext.vault';
         expectedErrorCode = 'InvalidSignatureError';
@@ -598,7 +732,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
           allowBase64Pem: true,
         });
         tampered = tamperAndResignLayer2(
-          vaultBytes,
+          vaultBytesBuf,
           senderPrivBuf,
           senderPassword,
           target,
@@ -616,8 +750,7 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         data: {
           mode,
           target,
-          vaultBytesBase64: tampered.toString('base64'),
-          vaultText: tampered.toString('utf8'),
+          vaultBytes: toCleanUint8Array(tampered),
           vaultSize: tampered.length,
           suggestedFilename,
           expectedErrorCode,
@@ -644,7 +777,14 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
 
   async function getBenchmark(payload = {}) {
     try {
-      const { runLive = false, preset = 'quick', onProgress = null } = payload || {};
+      const {
+        runLive = false,
+        preset = 'quick',
+        sizesMb,
+        runsPerCase,
+        runsPerCase190b,
+        onProgress = null,
+      } = payload || {};
       const currentEnvironment = getEnvironmentInfo();
 
       if (!runLive) {
@@ -660,21 +800,27 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
         };
       }
 
-      let config;
+      let baseConfig;
       if (preset === 'quick') {
-        config = { sizesMb: [1, 5, 10], runsPerCase: 3, runsPerCase190b: 200 };
+        baseConfig = { sizesMb: [1, 5, 10], runsPerCase: 3, runsPerCase190b: 200 };
       } else if (preset === 'standard') {
-        config = { sizesMb: [1, 10, 50], runsPerCase: 5, runsPerCase190b: 200 };
+        baseConfig = { sizesMb: [1, 10, 50], runsPerCase: 5, runsPerCase190b: 200 };
       } else {
         throw new ValidationError("Cấu hình đo kiểm chỉ chấp nhận 'quick' hoặc 'standard'.");
       }
 
-      // Tuyệt đối không tự động ghi đè benchmark_results.json đã cam kết trong kho mã nguồn
-      const liveResult = runBenchmarks({
-        ...config,
-        savePath: null,
-        onProgress: typeof onProgress === 'function' ? onProgress : null,
-      });
+      const config = {
+        ...baseConfig,
+        ...(sizesMb !== undefined ? { sizesMb } : {}),
+        ...(runsPerCase !== undefined ? { runsPerCase } : {}),
+        ...(runsPerCase190b !== undefined ? { runsPerCase190b } : {}),
+      };
+
+      // Chạy trên node:worker_threads để không chặn luồng chính Electron và không ghi đè benchmark_results.json
+      const liveResult = await runBenchmarksInWorker(
+        config,
+        typeof onProgress === 'function' ? onProgress : null
+      );
 
       return {
         ok: true,
@@ -878,23 +1024,45 @@ function createIpcActions({ benchmarkPaths = [], maxFileBytes = DEFAULT_MAX_FILE
       return `${av.diff_bits}/${av.total_bits} bit (${av.percent_vi})`;
     });
 
-    recordCheck('quick_benchmark_1mb', 'Đo kiểm hiệu năng nhanh 1 MB (DES/3-DES/AES + 190B AES vs RSA)', () => {
-      const bench = runBenchmarks({
-        sizesMb: [1],
-        runsPerCase: 1,
-        runsPerCase190b: 20,
-        savePath: null,
-      });
-      if (!validateBenchmarkSchema(bench)) {
-        throw new Error('Kết quả benchmark không khớp schema 5 trường TV2.');
+    async function recordCheckAsync(id, name, fn) {
+      try {
+        const detail = await fn();
+        checks.push({ id, name, passed: true, detail: String(detail || 'OK') });
+        return true;
+      } catch (err) {
+        checks.push({
+          id,
+          name,
+          passed: false,
+          detail: err && err.message ? err.message : String(err),
+        });
+        return false;
       }
-      if (bench.file_benchmarks.length !== 4 || bench.hybrid_comparison_190b.length !== 2) {
-        throw new Error('Số lượng dòng benchmark không đúng kỳ vọng.');
+    }
+
+    await recordCheckAsync(
+      'quick_benchmark_1mb',
+      'Đo kiểm hiệu năng nhanh 1 MB qua Worker Thread (DES/3-DES/AES + 190B AES vs RSA)',
+      async () => {
+        const progressEvents = [];
+        const bench = await runBenchmarksInWorker(
+          { sizesMb: [1], runsPerCase: 1, runsPerCase190b: 20 },
+          (evt) => progressEvents.push(evt)
+        );
+        if (!validateBenchmarkSchema(bench)) {
+          throw new Error('Kết quả benchmark không khớp schema 5 trường TV2.');
+        }
+        if (bench.file_benchmarks.length !== 4 || bench.hybrid_comparison_190b.length !== 2) {
+          throw new Error('Số lượng dòng benchmark không đúng kỳ vọng.');
+        }
+        if (progressEvents.length !== 6) {
+          throw new Error(`Số sự kiện tiến độ worker không đúng kỳ vọng (${progressEvents.length}/6).`);
+        }
+        const aesRow = bench.file_benchmarks.find((r) => r.algorithm === 'AES-256-GCM');
+        const tdesRow = bench.file_benchmarks.find((r) => r.algorithm === '3-DES-CBC');
+        return `Worker OK (6/6 progress), 1 MB: AES-256-GCM=${aesRow.encrypt_ms} ms, 3-DES-CBC=${tdesRow.encrypt_ms} ms`;
       }
-      const aesRow = bench.file_benchmarks.find((r) => r.algorithm === 'AES-256-GCM');
-      const tdesRow = bench.file_benchmarks.find((r) => r.algorithm === '3-DES-CBC');
-      return `1 MB: AES-256-GCM=${aesRow.encrypt_ms} ms, 3-DES-CBC=${tdesRow.encrypt_ms} ms`;
-    });
+    );
 
     const allPassed = checks.every((c) => c.passed);
     const elapsedMs = Math.round((performance.now() - startMs) * 100) / 100;
@@ -931,6 +1099,9 @@ module.exports = {
   FileTooLargeError,
   ValidationError,
   sanitizeOwnerSlug,
+  sanitizeWindowsFilename,
+  sanitizeSaveDefaultPath,
   formatVaultErrorVi,
+  inferDecryptFailedStep,
   createIpcActions,
 };

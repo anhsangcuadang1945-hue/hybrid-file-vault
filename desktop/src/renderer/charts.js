@@ -355,6 +355,11 @@
       );
 
       // Lines & Markers
+      const minLabelY = padT + 10;
+      const maxLabelY = padT + plotH - 8;
+      const minLabelGap = 13;
+      const endpointLabels = [];
+
       algorithms.forEach((alg) => {
         const style = ALGO_STYLES[alg] || { color: '#94a3b8' };
         const pts = sizes
@@ -394,25 +399,57 @@
           );
           g.appendChild(dot);
 
-          // Show exact numeric label on the rightmost point for clarity
+          // Collect rightmost point labels so we can clamp inside plot area and stagger overlaps
           if (idx === pts.length - 1) {
-            const yOffset = alg === 'AES-128-GCM' ? -9 : alg === 'AES-256-GCM' ? 14 : -9;
-            g.appendChild(
-              el(
-                'text',
-                {
-                  x: (p.x - 4).toFixed(1),
-                  y: (p.y + yOffset).toFixed(1),
-                  'text-anchor': 'end',
-                  fill: style.color,
-                  'font-size': 10.5,
-                  'font-weight': 700,
-                },
-                `${formatMsCompact(p.val)} ms`
-              )
-            );
+            endpointLabels.push({
+              x: p.x - 6,
+              rawY: p.y,
+              y: Math.max(minLabelY, Math.min(maxLabelY, p.y - 6)),
+              color: style.color,
+              text: `${formatMsCompact(p.val)} ms`,
+            });
           }
         });
+      });
+
+      // Resolve vertical collisions so small-value labels (e.g. AES-128/256-GCM) never hit X-axis or each other
+      endpointLabels.sort((a, b) => a.rawY - b.rawY);
+      if (endpointLabels.length > 0) {
+        const lastIdx = endpointLabels.length - 1;
+        endpointLabels[lastIdx].y = Math.max(
+          minLabelY,
+          Math.min(maxLabelY, endpointLabels[lastIdx].y)
+        );
+        for (let i = lastIdx - 1; i >= 0; i -= 1) {
+          const upperBound = endpointLabels[i + 1].y - minLabelGap;
+          endpointLabels[i].y = Math.max(
+            minLabelY,
+            Math.min(endpointLabels[i].y, upperBound)
+          );
+        }
+        endpointLabels[0].y = Math.max(minLabelY, endpointLabels[0].y);
+        for (let i = 1; i < endpointLabels.length; i += 1) {
+          if (endpointLabels[i].y < endpointLabels[i - 1].y + minLabelGap) {
+            endpointLabels[i].y = Math.min(maxLabelY, endpointLabels[i - 1].y + minLabelGap);
+          }
+        }
+      }
+
+      endpointLabels.forEach((lbl) => {
+        g.appendChild(
+          el(
+            'text',
+            {
+              x: lbl.x.toFixed(1),
+              y: lbl.y.toFixed(1),
+              'text-anchor': 'end',
+              fill: lbl.color,
+              'font-size': 10.5,
+              'font-weight': 700,
+            },
+            lbl.text
+          )
+        );
       });
 
       svg.appendChild(g);

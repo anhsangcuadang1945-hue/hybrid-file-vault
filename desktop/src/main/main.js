@@ -4,7 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, Menu, dialog, ipcMain, session } = require('electron');
 
-const { DEFAULT_MAX_FILE_BYTES, createIpcActions } = require('./ipcHandlers.js');
+const {
+  DEFAULT_MAX_FILE_BYTES,
+  createIpcActions,
+  sanitizeSaveDefaultPath,
+} = require('./ipcHandlers.js');
 
 function parseCliArgs(argv) {
   let selfTestOutputPath = null;
@@ -107,9 +111,10 @@ function registerIpcHandlers(actions) {
   ipcMain.handle('dialog:saveFile', async (event, options = {}) => {
     try {
       const ownerWin = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+      const safeDefaultPath = sanitizeSaveDefaultPath(options.defaultPath);
       const result = await dialog.showSaveDialog(ownerWin, {
         title: typeof options.title === 'string' ? options.title : 'Lưu tệp',
-        defaultPath: typeof options.defaultPath === 'string' ? options.defaultPath : undefined,
+        defaultPath: safeDefaultPath,
         filters: Array.isArray(options.filters) ? options.filters : [{ name: 'Tất cả tệp', extensions: ['*'] }],
       });
       if (result.canceled || !result.filePath) {
@@ -117,7 +122,13 @@ function registerIpcHandlers(actions) {
       }
 
       let outBuf;
-      if (typeof options.contentBase64 === 'string') {
+      if (Buffer.isBuffer(options.contentBytes) || options.contentBytes instanceof Uint8Array) {
+        outBuf = Buffer.from(
+          options.contentBytes.buffer,
+          options.contentBytes.byteOffset,
+          options.contentBytes.byteLength
+        );
+      } else if (typeof options.contentBase64 === 'string') {
         outBuf = options.contentBase64.length === 0
           ? Buffer.alloc(0)
           : Buffer.from(options.contentBase64, 'base64');
@@ -231,9 +242,10 @@ function buildAppMenu() {
 function createMainWindow() {
   const win = new BrowserWindow({
     width: 1280,
-    height: 860,
+    height: cli.demoScreenshot ? 840 : 860,
     minWidth: 1024,
     minHeight: 700,
+    center: cli.demoScreenshot,
     show: false,
     backgroundColor: '#0b1220',
     title: 'Hybrid File Vault — Mã hóa Lai & Chữ ký số Offline',
@@ -247,16 +259,17 @@ function createMainWindow() {
     },
   });
 
-  // Block popups and external navigations completely
+  // Block popups and ALL renderer navigations (including stray file:// drops outside dropzones)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!targetUrl.startsWith('file://')) {
-      event.preventDefault();
-    }
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
   });
 
   if (!isSelfTestMode) {
     win.once('ready-to-show', () => {
+      if (cli.demoScreenshot) {
+        win.center();
+      }
       win.show();
     });
   }
@@ -297,6 +310,7 @@ function runElectronSelfTest(win, outputPath) {
     writeAndExit(
       {
         allPassed: false,
+        bootstrapReady: 'timeout',
         timestamp: new Date().toISOString(),
         platform: process.platform,
         arch: process.arch,
@@ -340,11 +354,25 @@ function runElectronSelfTest(win, outputPath) {
 
   win.webContents.once('did-finish-load', async () => {
     try {
-      // Allow initial renderer bootstrap (DOM hydration, avalanche 256-bit grid & SVG charts) to settle
-      await new Promise((resolve) => setTimeout(resolve, 350));
-
       const rendererResult = await win.webContents.executeJavaScript(`
         (async () => {
+          const bootstrapReady = await new Promise((resolve) => {
+            const deadline = Date.now() + 15000;
+            const poll = () => {
+              const readyState = document.documentElement.dataset.bootstrapReady;
+              if (readyState === 'true' || readyState === 'error') {
+                resolve(readyState);
+                return;
+              }
+              if (Date.now() >= deadline) {
+                resolve('timeout');
+                return;
+              }
+              setTimeout(poll, 25);
+            };
+            poll();
+          });
+
           const domTabsCount = document.querySelectorAll('[data-tab-target]').length;
           const domPanelsCount = document.querySelectorAll('[data-tab-panel]').length;
           const avalancheBitCells = document.querySelectorAll('#avBitMatrix .bit-cell').length;
@@ -356,9 +384,57 @@ function runElectronSelfTest(win, outputPath) {
             typeof window.vaultAPI === 'object' &&
             typeof window.vaultAPI.runSelfTest === 'function';
           const appTitle = document.title;
+
+          if (bootstrapReady !== 'true') {
+            return {
+              bootstrapReady,
+              appTitle,
+              domTabsCount,
+              domPanelsCount,
+              avalancheBitCells,
+              symmetricChartSvg,
+              hybridChartSvg,
+              contextIsolated,
+              pwCheckOk: false,
+              uint8IpcRoundtripOk: false,
+              selfTestRes: null,
+            };
+          }
+
           const pwCheck = await window.vaultAPI.checkPassword({ password: 'Ptit@2026!Secure' });
           const selfTestRes = await window.vaultAPI.runSelfTest();
+
+          // Verify binary Uint8Array transfer directly across Electron IPC structured clone
+          let uint8IpcRoundtripOk = false;
+          const kpA = await window.vaultAPI.generateKeypair({ ownerName: 'ipc_a', password: 'Ipc@2026!Pass', keySize: 2048 });
+          if (kpA && kpA.ok) {
+            const sampleBytes = new Uint8Array([0, 1, 2, 127, 128, 254, 255]);
+            const enc = await window.vaultAPI.encryptFile({
+              fileBytes: sampleBytes,
+              fileName: 'ipc_binary.bin',
+              recipientPubPem: kpA.data.publicPemText,
+              senderPrivPem: kpA.data.privatePemText,
+              senderPassword: 'Ipc@2026!Pass',
+            });
+            if (enc && enc.ok && enc.data.vaultBytes instanceof Uint8Array && !('vaultText' in enc.data)) {
+              const dec = await window.vaultAPI.decryptVault({
+                vaultBytes: enc.data.vaultBytes,
+                recipientPrivPem: kpA.data.privatePemText,
+                recipientPassword: 'Ipc@2026!Pass',
+                senderPubPem: kpA.data.publicPemText,
+              });
+              uint8IpcRoundtripOk = Boolean(
+                dec &&
+                  dec.ok &&
+                  dec.data.plaintextBytes instanceof Uint8Array &&
+                  dec.data.plaintextBytes.length === sampleBytes.length &&
+                  sampleBytes.every((v, i) => dec.data.plaintextBytes[i] === v)
+              );
+            }
+          }
+
           return {
+            bootstrapReady,
             appTitle,
             domTabsCount,
             domPanelsCount,
@@ -367,12 +443,18 @@ function runElectronSelfTest(win, outputPath) {
             hybridChartSvg,
             contextIsolated,
             pwCheckOk: Boolean(pwCheck && pwCheck.ok && pwCheck.data && pwCheck.data.meets_admin_ptit),
+            uint8IpcRoundtripOk,
             selfTestRes,
           };
         })()
       `);
 
       clearTimeout(safetyTimer);
+      const bootstrapReady = rendererResult ? rendererResult.bootstrapReady : 'error';
+      if (bootstrapReady !== 'true') {
+        pageErrors.push(`Renderer bootstrap did not reach ready state: ${bootstrapReady}`);
+      }
+
       const selfTestData =
         rendererResult && rendererResult.selfTestRes && rendererResult.selfTestRes.ok
           ? rendererResult.selfTestRes.data
@@ -380,11 +462,13 @@ function runElectronSelfTest(win, outputPath) {
 
       const allPassed = Boolean(
         rendererResult &&
+          bootstrapReady === 'true' &&
           rendererResult.domTabsCount === 4 &&
           rendererResult.domPanelsCount === 4 &&
           rendererResult.avalancheBitCells === 256 &&
           rendererResult.contextIsolated === true &&
           rendererResult.pwCheckOk === true &&
+          rendererResult.uint8IpcRoundtripOk === true &&
           consoleErrors.length === 0 &&
           pageErrors.length === 0 &&
           selfTestData &&
@@ -393,6 +477,7 @@ function runElectronSelfTest(win, outputPath) {
 
       const report = {
         allPassed,
+        bootstrapReady,
         timestamp: new Date().toISOString(),
         platform: process.platform,
         arch: process.arch,
@@ -405,6 +490,7 @@ function runElectronSelfTest(win, outputPath) {
         symmetricChartSvg: Boolean(rendererResult && rendererResult.symmetricChartSvg),
         hybridChartSvg: Boolean(rendererResult && rendererResult.hybridChartSvg),
         contextIsolated: Boolean(rendererResult && rendererResult.contextIsolated),
+        uint8IpcRoundtripOk: Boolean(rendererResult && rendererResult.uint8IpcRoundtripOk),
         consoleErrors,
         pageErrors,
         selfTest: selfTestData,
@@ -417,6 +503,7 @@ function runElectronSelfTest(win, outputPath) {
       writeAndExit(
         {
           allPassed: false,
+          bootstrapReady: 'error',
           timestamp: new Date().toISOString(),
           platform: process.platform,
           arch: process.arch,

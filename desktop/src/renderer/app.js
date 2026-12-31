@@ -8,12 +8,12 @@
     generatedKeys: null,
     inspectedPubKey: null,
 
-    encFile: null, // { filePath?, bytesBase64?, fileName, size }
+    encFile: null, // { filePath?, bytes?, fileName, size }
     encRecipPub: null, // { filePath?, pemText?, fileName }
     encSenderPriv: null, // { filePath?, pemText?, fileName }
     encResult: null,
 
-    decVault: null, // { filePath?, bytesBase64?, fileName, size, sourceLabel? }
+    decVault: null, // { filePath?, bytes?, fileName, size, sourceLabel? }
     decSenderPub: null,
     decRecipPriv: null,
     decResult: null,
@@ -83,32 +83,37 @@
     }
   }
 
-  function readFileAsBase64(file) {
-    return new Promise((resolve, reject) => {
-      if (file.size > MAX_RAM_BYTES) {
-        reject(new Error(`Kích thước tệp (${formatBytes(file.size)}) vượt quá giới hạn 512 MB trong RAM.`));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const commaIdx = result.indexOf(',');
-        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : '');
-      };
-      reader.onerror = () => reject(new Error('Không thể đọc dữ liệu tệp kéo-thả.'));
-      reader.readAsDataURL(file);
-    });
+  async function readFileAsUint8Array(file) {
+    if (file.size > MAX_RAM_BYTES) {
+      const err = new Error(`Kích thước tệp (${formatBytes(file.size)}) vượt quá giới hạn 512 MB trong RAM.`);
+      err.errorCode = 'FileTooLargeError';
+      throw err;
+    }
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      return new Uint8Array(arrayBuf);
+    } catch (_err) {
+      const err = new Error('Không thể đọc dữ liệu tệp kéo-thả.');
+      err.errorCode = 'ValidationError';
+      throw err;
+    }
   }
 
   function readFileAsText(file) {
     return new Promise((resolve, reject) => {
       if (file.size > 1024 * 1024) {
-        reject(new Error('Tệp khóa .pem vượt quá kích thước hợp lệ (tối đa 1 MB).'));
+        const err = new Error('Tệp khóa .pem vượt quá kích thước hợp lệ (tối đa 1 MB).');
+        err.errorCode = 'ValidationError';
+        reject(err);
         return;
       }
       const reader = new FileReader();
       reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => reject(new Error('Không thể đọc nội dung tệp .pem.'));
+      reader.onerror = () => {
+        const err = new Error('Không thể đọc nội dung tệp .pem.');
+        err.errorCode = 'ValidationError';
+        reject(err);
+      };
       reader.readAsText(file, 'utf-8');
     });
   }
@@ -130,12 +135,28 @@
         size: typeof file.size === 'number' ? file.size : pemText.length,
       };
     }
-    const bytesBase64 = await readFileAsBase64(file);
+    const bytes = await readFileAsUint8Array(file);
     return {
-      bytesBase64,
+      bytes,
       fileName: file.name || 'tep.bin',
-      size: typeof file.size === 'number' ? file.size : 0,
+      size: typeof file.size === 'number' ? file.size : bytes.byteLength,
     };
+  }
+
+  async function pickFileOrToast(options) {
+    const res = await api.dialogOpenFile(options);
+    if (!res) {
+      showToast('Không thể mở hộp thoại chọn tệp.');
+      return null;
+    }
+    if (!res.ok) {
+      showToast(res.messageVi || 'Không thể mở hoặc đọc tệp đã chọn.');
+      return null;
+    }
+    if (!res.data || res.data.canceled) {
+      return null;
+    }
+    return res.data;
   }
 
   function bindDropzone(zoneEl, onDropFile, triggerBrowseBtn = null) {
@@ -291,10 +312,20 @@
     }
   }
 
+  function resetInspectPubDropzone() {
+    const zone = $('inspectPubDropzone');
+    if (zone) zone.classList.remove('has-file');
+    const status = $('inspectPubStatus');
+    if (status) {
+      status.textContent = 'Kéo-thả tệp khóa công khai (.pem) vào đây hoặc bấm "Chọn tệp .pem..."';
+    }
+  }
+
   async function handleInspectPublicKey(source) {
     hide($('inspectPubError'));
     hide($('inspectPubResult'));
     state.inspectedPubKey = null;
+    resetInspectPubDropzone();
 
     const payload = source.filePath
       ? { filePath: source.filePath }
@@ -406,7 +437,7 @@
       };
       if (state.encFile) {
         if (state.encFile.filePath) payload.filePath = state.encFile.filePath;
-        else payload.fileBytesBase64 = state.encFile.bytesBase64;
+        else payload.fileBytes = state.encFile.bytes;
         payload.fileName = state.encFile.fileName;
       }
       if (state.encRecipPub) {
@@ -580,7 +611,7 @@
       };
       if (state.decVault) {
         if (state.decVault.filePath) payload.vaultPath = state.decVault.filePath;
-        else payload.vaultBytesBase64 = state.decVault.bytesBase64;
+        else payload.vaultBytes = state.decVault.bytes;
       }
       if (state.decSenderPub) {
         if (state.decSenderPub.filePath) payload.senderPubPath = state.decSenderPub.filePath;
@@ -695,7 +726,7 @@
       };
       if (state.tamperVault) {
         if (state.tamperVault.filePath) payload.vaultPath = state.tamperVault.filePath;
-        else payload.vaultBytesBase64 = state.tamperVault.bytesBase64;
+        else payload.vaultBytes = state.tamperVault.bytes;
       }
       if (state.tamperMode === 'layer2' && state.tamperSenderPriv) {
         if (state.tamperSenderPriv.filePath) payload.senderPrivPath = state.tamperSenderPriv.filePath;
@@ -913,13 +944,11 @@
       preset === 'standard'
         ? 'Đang chạy Benchmark Chuẩn báo cáo (1/10/50 MB × 5 lượt + 190B × 200 lượt)...'
         : 'Đang chạy Benchmark Nhanh (1/5/10 MB × 3 lượt + 190B × 200 lượt)...';
-    $('benchProgressPct').textContent = '5%';
-    $('benchProgressBar').style.width = '5%';
+    $('benchProgressPct').textContent = '0%';
+    $('benchProgressBar').style.width = '0%';
     show($('benchProgressBox'));
 
     try {
-      // Let browser paint progress state before CPU-intensive main-process measurement
-      await new Promise((resolve) => setTimeout(resolve, 40));
       const res = await api.getBenchmark({ runLive: true, preset });
       if (!res.ok) {
         $('benchErrorCode').textContent = res.errorCode;
@@ -941,6 +970,14 @@
   // ==================== EVENT BINDINGS & BOOTSTRAP ====================
 
   function bindAllEvents() {
+    // Prevent stray file drops outside dropzones from navigating the BrowserWindow
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+    });
+
     // Theme toggle
     $('themeToggleBtn').addEventListener('click', () => {
       const current = document.documentElement.getAttribute('data-theme');
@@ -1004,12 +1041,12 @@
       else if (!res.ok) showToast(res.messageVi);
     });
     $('inspectPubBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn tệp khóa công khai (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) {
-        await handleInspectPublicKey(res.data);
+      if (picked) {
+        await handleInspectPublicKey(picked);
       }
     });
     bindDropzone(
@@ -1019,7 +1056,10 @@
           const desc = await extractDroppedFileDescriptor(file, { asPem: true });
           await handleInspectPublicKey(desc);
         } catch (err) {
-          $('inspectPubErrorCode').textContent = 'ValidationError';
+          resetInspectPubDropzone();
+          hide($('inspectPubResult'));
+          state.inspectedPubKey = null;
+          $('inspectPubErrorCode').textContent = err.errorCode || 'ValidationError';
           $('inspectPubErrorMsg').textContent = err.message;
           show($('inspectPubError'));
         }
@@ -1034,8 +1074,8 @@
 
     // Tab 2 events
     $('encFileBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({ title: 'Chọn tệp bản rõ cần mã hóa' });
-      if (res.ok && !res.data.canceled) setEncryptFile(res.data);
+      const picked = await pickFileOrToast({ title: 'Chọn tệp bản rõ cần mã hóa' });
+      if (picked) setEncryptFile(picked);
     });
     $('encFileClearBtn').addEventListener('click', () => setEncryptFile(null));
     bindDropzone(
@@ -1044,7 +1084,8 @@
         try {
           setEncryptFile(await extractDroppedFileDescriptor(file));
         } catch (err) {
-          $('encErrorCode').textContent = 'FileTooLargeError';
+          setEncryptFile(null);
+          $('encErrorCode').textContent = err.errorCode || 'ValidationError';
           $('encErrorMsg').textContent = err.message;
           show($('encErrorBox'));
         }
@@ -1053,11 +1094,11 @@
     );
 
     $('encRecipPubBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn khóa công khai người nhận (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) await setEncryptRecipPub(res.data);
+      if (picked) await setEncryptRecipPub(picked);
     });
     $('encRecipPubClearBtn').addEventListener('click', () => setEncryptRecipPub(null));
     bindDropzone(
@@ -1066,6 +1107,7 @@
         try {
           await setEncryptRecipPub(await extractDroppedFileDescriptor(file, { asPem: true }));
         } catch (err) {
+          await setEncryptRecipPub(null);
           $('encRecipFpErr').textContent = err.message;
           show($('encRecipFpErr'));
         }
@@ -1074,11 +1116,11 @@
     );
 
     $('encSenderPrivBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn khóa riêng người gửi (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) setEncryptSenderPriv(res.data);
+      if (picked) setEncryptSenderPriv(picked);
     });
     $('encSenderPrivClearBtn').addEventListener('click', () => setEncryptSenderPriv(null));
     bindDropzone(
@@ -1087,7 +1129,8 @@
         try {
           setEncryptSenderPriv(await extractDroppedFileDescriptor(file, { asPem: true }));
         } catch (err) {
-          $('encErrorCode').textContent = 'ValidationError';
+          setEncryptSenderPriv(null);
+          $('encErrorCode').textContent = err.errorCode || 'ValidationError';
           $('encErrorMsg').textContent = err.message;
           show($('encErrorBox'));
         }
@@ -1113,7 +1156,7 @@
         title: 'Lưu gói tin bảo mật .vault',
         defaultPath: state.encResult.suggestedVaultFilename,
         filters: [{ name: 'Gói Hybrid Vault', extensions: ['vault'] }],
-        contentBase64: state.encResult.vaultBytesBase64,
+        contentBytes: state.encResult.vaultBytes,
       });
       if (res.ok && !res.data.canceled) showToast(`Đã lưu ${res.data.fileName}`);
       else if (!res.ok) showToast(res.messageVi);
@@ -1121,7 +1164,7 @@
     $('encSendToDecryptBtn').addEventListener('click', () => {
       if (!state.encResult) return;
       setDecryptVault({
-        bytesBase64: state.encResult.vaultBytesBase64,
+        bytes: state.encResult.vaultBytes,
         fileName: state.encResult.suggestedVaultFilename,
         size: state.encResult.summary.vault_size,
         sourceLabel: `Đang nạp gói .vault hợp lệ vừa tạo từ Tab 2 (${state.encResult.suggestedVaultFilename})`,
@@ -1133,7 +1176,7 @@
     $('encSendToTamperBtn').addEventListener('click', () => {
       if (!state.encResult) return;
       setTamperVault({
-        bytesBase64: state.encResult.vaultBytesBase64,
+        bytes: state.encResult.vaultBytes,
         fileName: state.encResult.suggestedVaultFilename,
         size: state.encResult.summary.vault_size,
       });
@@ -1144,11 +1187,11 @@
 
     // Tab 3 events
     $('decVaultBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn gói tin .vault',
         filters: [{ name: 'Gói Hybrid Vault', extensions: ['vault'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) setDecryptVault(res.data);
+      if (picked) setDecryptVault(picked);
     });
     $('decVaultClearBtn').addEventListener('click', () => setDecryptVault(null));
     $('decHandoffClearBtn').addEventListener('click', () => setDecryptVault(null));
@@ -1158,7 +1201,8 @@
         try {
           setDecryptVault(await extractDroppedFileDescriptor(file));
         } catch (err) {
-          $('decErrorCode').textContent = 'FileTooLargeError';
+          setDecryptVault(null);
+          $('decErrorCode').textContent = err.errorCode || 'ValidationError';
           $('decErrorMsg').textContent = err.message;
           show($('decErrorBox'));
         }
@@ -1167,11 +1211,11 @@
     );
 
     $('decSenderPubBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn khóa công khai người gửi (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) await setDecryptSenderPub(res.data);
+      if (picked) await setDecryptSenderPub(picked);
     });
     $('decSenderPubClearBtn').addEventListener('click', () => setDecryptSenderPub(null));
     bindDropzone(
@@ -1180,6 +1224,7 @@
         try {
           await setDecryptSenderPub(await extractDroppedFileDescriptor(file, { asPem: true }));
         } catch (err) {
+          await setDecryptSenderPub(null);
           $('decSenderFpErr').textContent = err.message;
           show($('decSenderFpErr'));
         }
@@ -1188,11 +1233,11 @@
     );
 
     $('decRecipPrivBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn khóa riêng người nhận (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) setDecryptRecipPriv(res.data);
+      if (picked) setDecryptRecipPriv(picked);
     });
     $('decRecipPrivClearBtn').addEventListener('click', () => setDecryptRecipPriv(null));
     bindDropzone(
@@ -1201,7 +1246,8 @@
         try {
           setDecryptRecipPriv(await extractDroppedFileDescriptor(file, { asPem: true }));
         } catch (err) {
-          $('decErrorCode').textContent = 'ValidationError';
+          setDecryptRecipPriv(null);
+          $('decErrorCode').textContent = err.errorCode || 'ValidationError';
           $('decErrorMsg').textContent = err.message;
           show($('decErrorBox'));
         }
@@ -1225,7 +1271,7 @@
       const res = await api.dialogSaveFile({
         title: 'Lưu tệp gốc khôi phục',
         defaultPath: state.decResult.filename,
-        contentBase64: state.decResult.plaintextBytesBase64,
+        contentBytes: state.decResult.plaintextBytes,
       });
       if (res.ok && !res.data.canceled) showToast(`Đã lưu tệp khôi phục: ${res.data.fileName}`);
       else if (!res.ok) showToast(res.messageVi);
@@ -1241,11 +1287,11 @@
       clearTamperOutput();
     });
     $('tamperVaultBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn gói tin .vault gốc',
         filters: [{ name: 'Gói Hybrid Vault', extensions: ['vault'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) setTamperVault(res.data);
+      if (picked) setTamperVault(picked);
     });
     $('tamperVaultClearBtn').addEventListener('click', () => setTamperVault(null));
     bindDropzone(
@@ -1254,7 +1300,8 @@
         try {
           setTamperVault(await extractDroppedFileDescriptor(file));
         } catch (err) {
-          $('tamperErrorCode').textContent = 'FileTooLargeError';
+          setTamperVault(null);
+          $('tamperErrorCode').textContent = err.errorCode || 'ValidationError';
           $('tamperErrorMsg').textContent = err.message;
           show($('tamperErrorBox'));
         }
@@ -1262,11 +1309,11 @@
       $('tamperVaultBrowseBtn')
     );
     $('tamperPrivBrowseBtn').addEventListener('click', async () => {
-      const res = await api.dialogOpenFile({
+      const picked = await pickFileOrToast({
         title: 'Chọn khóa riêng người gửi (.pem)',
         filters: [{ name: 'Tệp khóa PEM', extensions: ['pem'] }, { name: 'Tất cả tệp', extensions: ['*'] }],
       });
-      if (res.ok && !res.data.canceled) setTamperSenderPriv(res.data);
+      if (picked) setTamperSenderPriv(picked);
     });
     $('tamperPrivClearBtn').addEventListener('click', () => setTamperSenderPriv(null));
     bindDropzone(
@@ -1275,7 +1322,8 @@
         try {
           setTamperSenderPriv(await extractDroppedFileDescriptor(file, { asPem: true }));
         } catch (err) {
-          $('tamperErrorCode').textContent = 'ValidationError';
+          setTamperSenderPriv(null);
+          $('tamperErrorCode').textContent = err.errorCode || 'ValidationError';
           $('tamperErrorMsg').textContent = err.message;
           show($('tamperErrorBox'));
         }
@@ -1289,7 +1337,7 @@
         title: 'Lưu gói tin .vault bị sửa đổi',
         defaultPath: state.tamperResult.suggestedFilename,
         filters: [{ name: 'Gói Hybrid Vault', extensions: ['vault'] }],
-        contentBase64: state.tamperResult.vaultBytesBase64,
+        contentBytes: state.tamperResult.vaultBytes,
       });
       if (res.ok && !res.data.canceled) showToast(`Đã lưu ${res.data.fileName}`);
       else if (!res.ok) showToast(res.messageVi);
@@ -1302,7 +1350,7 @@
           ? `Lớp 1 (${d.target})`
           : `Lớp 2 (${d.target === 'aad' ? 'AAD tên tệp' : 'bản mã'} + ký lại)`;
       setDecryptVault({
-        bytesBase64: d.vaultBytesBase64,
+        bytes: d.vaultBytes,
         fileName: d.suggestedFilename,
         size: d.vaultSize,
         sourceLabel: `Đang nạp gói giả lập tấn công từ Tab 4A — ${tag} (kỳ vọng chặn: ${d.expectedErrorCode})`,
@@ -1362,6 +1410,42 @@
     }
   }
 
+  async function hydrateDemoScreenshotState() {
+    applyTheme('dark');
+    const demoPw = 'Ptit@2026!DemoKey';
+    $('keyOwnerInput').value = 'alice';
+    $('keySizeSelect').value = '2048';
+    $('keyPasswordInput').value = demoPw;
+    await updatePasswordMeter(demoPw);
+
+    const keyRes = await api.generateKeypair({
+      ownerName: 'alice',
+      password: demoPw,
+      keySize: 2048,
+    });
+    if (keyRes && keyRes.ok) {
+      state.generatedKeys = keyRes.data;
+      hide($('keyGenEmpty'));
+      show($('keyGenResult'));
+      $('keyGenSizeBadge').textContent = `RSA-${keyRes.data.keySize}`;
+      $('keyGenSlugBadge').textContent = keyRes.data.ownerSlug;
+      $('keyGenFpColon').textContent = keyRes.data.fingerprint.colon_hex;
+      $('keyGenFpHex').textContent = keyRes.data.fingerprint.sha256_hex;
+      $('savePrivKeyLabel').textContent = keyRes.data.privateFilename;
+      $('savePubKeyLabel').textContent = keyRes.data.publicFilename;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const requestedTab = params.get('tab');
+    const requestedSubtab = params.get('subtab');
+    if (requestedTab && ['keys', 'encrypt', 'decrypt', 'lab'].includes(requestedTab)) {
+      switchMainTab(requestedTab);
+    }
+    if (requestedSubtab && ['tamper', 'avalanche', 'benchmark'].includes(requestedSubtab)) {
+      switchLabSubtab(requestedSubtab);
+    }
+  }
+
   async function bootstrap() {
     let savedTheme = 'dark';
     try {
@@ -1375,6 +1459,7 @@
 
     if (!api) {
       $('statusRuntimeText').textContent = 'Cảnh báo: Không tìm thấy cầu nối IPC vaultAPI.';
+      document.documentElement.dataset.bootstrapReady = 'error';
       return;
     }
 
@@ -1388,10 +1473,19 @@
     await updatePasswordMeter('');
     await handleRunAvalanche();
     await loadSavedBenchmark();
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const isDemoMode = urlParams.get('demo') === '1' || Boolean(infoRes && infoRes.ok && infoRes.data.demoMode);
+    if (isDemoMode) {
+      await hydrateDemoScreenshotState();
+    }
+
+    document.documentElement.dataset.bootstrapReady = 'true';
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     bootstrap().catch((err) => {
+      document.documentElement.dataset.bootstrapReady = 'error';
       // Avoid unhandled rejection while keeping failure visible in console
       console.error('Bootstrap error:', err);
     });
