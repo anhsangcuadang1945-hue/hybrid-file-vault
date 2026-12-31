@@ -72,7 +72,7 @@ function sanitizeFilename(filename, fallback = 'khong_ten.bin') {
 }
 
 function escapeJsonStringAscii(str) {
-  return JSON.stringify(str).replace(/[\u0080-\uffff]/g, (ch) => {
+  return JSON.stringify(str).replace(/[\u007f-\uffff]/g, (ch) => {
     return `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
   });
 }
@@ -133,68 +133,85 @@ function parseJsonNoDuplicates(text) {
       throw new MalformedVaultError('Tệp .vault không đúng định dạng JSON UTF-8.');
     }
     pos += 1;
-    let out = '';
+    const start = pos;
+    let runStart = pos;
+    let out = null;
+
     while (pos < len) {
-      const ch = text[pos];
-      const code = text.charCodeAt(pos);
-      if (code === 0x22) {
+      let code = text.charCodeAt(pos);
+      while (code !== 0x22 && code !== 0x5c && code >= 0x20) {
         pos += 1;
-        return out;
+        if (pos >= len) {
+          throw new MalformedVaultError('Chuỗi JSON chưa được đóng ngoặc kép.');
+        }
+        code = text.charCodeAt(pos);
+      }
+      if (code === 0x22) {
+        const result =
+          out === null
+            ? text.slice(start, pos)
+            : pos > runStart
+              ? out + text.slice(runStart, pos)
+              : out;
+        pos += 1;
+        return result;
       }
       if (code < 0x20) {
         throw new MalformedVaultError('Tệp .vault chứa ký tự điều khiển chưa thoát trong chuỗi JSON.');
       }
-      if (code === 0x5c) {
-        pos += 1;
-        if (pos >= len) {
-          throw new MalformedVaultError('Chuỗi thoát JSON bị cắt ngắn.');
-        }
-        const esc = text[pos];
-        pos += 1;
-        switch (esc) {
-          case '"':
-            out += '"';
-            break;
-          case '\\':
-            out += '\\';
-            break;
-          case '/':
-            out += '/';
-            break;
-          case 'b':
-            out += '\b';
-            break;
-          case 'f':
-            out += '\f';
-            break;
-          case 'n':
-            out += '\n';
-            break;
-          case 'r':
-            out += '\r';
-            break;
-          case 't':
-            out += '\t';
-            break;
-          case 'u': {
-            if (pos + 4 > len) {
-              throw new MalformedVaultError('Chuỗi thoát Unicode \\uXXXX không hợp lệ.');
-            }
-            const hex = text.slice(pos, pos + 4);
-            if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
-              throw new MalformedVaultError('Chuỗi thoát Unicode \\uXXXX không hợp lệ.');
-            }
-            out += String.fromCharCode(parseInt(hex, 16));
-            pos += 4;
-            break;
-          }
-          default:
-            throw new MalformedVaultError(`Ký tự thoát JSON không hợp lệ: \\${esc}`);
-        }
-      } else {
-        out += ch;
-        pos += 1;
+      // code === 0x5c ('\\')
+      if (out === null) {
+        out = text.slice(start, pos);
+      } else if (pos > runStart) {
+        out += text.slice(runStart, pos);
       }
+      pos += 1;
+      if (pos >= len) {
+        throw new MalformedVaultError('Chuỗi thoát JSON bị cắt ngắn.');
+      }
+      const esc = text[pos];
+      pos += 1;
+      switch (esc) {
+        case '"':
+          out += '"';
+          break;
+        case '\\':
+          out += '\\';
+          break;
+        case '/':
+          out += '/';
+          break;
+        case 'b':
+          out += '\b';
+          break;
+        case 'f':
+          out += '\f';
+          break;
+        case 'n':
+          out += '\n';
+          break;
+        case 'r':
+          out += '\r';
+          break;
+        case 't':
+          out += '\t';
+          break;
+        case 'u': {
+          if (pos + 4 > len) {
+            throw new MalformedVaultError('Chuỗi thoát Unicode \\uXXXX không hợp lệ.');
+          }
+          const hex = text.slice(pos, pos + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+            throw new MalformedVaultError('Chuỗi thoát Unicode \\uXXXX không hợp lệ.');
+          }
+          out += String.fromCharCode(parseInt(hex, 16));
+          pos += 4;
+          break;
+        }
+        default:
+          throw new MalformedVaultError(`Ký tự thoát JSON không hợp lệ: \\${esc}`);
+      }
+      runStart = pos;
     }
     throw new MalformedVaultError('Chuỗi JSON chưa được đóng ngoặc kép.');
   }
@@ -386,14 +403,14 @@ function parseVaultJsonStrict(vaultBytes) {
 // ============================================================================
 
 function decodeBase64Strict(encoded, fieldName) {
-  if (typeof encoded !== 'string' || encoded.trim().length === 0) {
+  if (typeof encoded !== 'string' || encoded.length === 0) {
     throw new MalformedVaultError(`Trường '${fieldName}' không phải chuỗi Base64 hợp lệ.`);
   }
-  if (encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+  if (encoded.length % 4 !== 0) {
     throw new MalformedVaultError(`Trường '${fieldName}' chứa dữ liệu Base64 bị lỗi.`);
   }
   const decoded = Buffer.from(encoded, 'base64');
-  if (decoded.toString('base64') !== encoded) {
+  if (decoded.length === 0 || decoded.toString('base64') !== encoded) {
     throw new MalformedVaultError(`Trường '${fieldName}' chứa dữ liệu Base64 bị lỗi.`);
   }
   return decoded;
@@ -474,7 +491,12 @@ function generateRsaKeypair(password, keySize = 2048) {
     publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
 
-  const privatePem = encryptPrivateKeyPkcs8Pem(privateDer, password, 2048);
+  let privatePem;
+  try {
+    privatePem = encryptPrivateKeyPkcs8Pem(privateDer, password, 2048);
+  } finally {
+    privateDer.fill(0);
+  }
   const publicPem = Buffer.from(publicPemStr, 'utf8');
   const fingerprint = computePublicKeyFingerprint(publicPem);
 
@@ -488,58 +510,65 @@ function encryptAndSign(fileBytes, filename, recipientPubPem, senderPrivPem, sen
   if (!Buffer.isBuffer(fileBytes) && !(fileBytes instanceof Uint8Array)) {
     throw new TypeError('Dữ liệu tệp cần mã hóa phải có kiểu Buffer hoặc Uint8Array.');
   }
-  const rawFileBytes = Buffer.from(fileBytes);
+  const rawFileBytes = Buffer.isBuffer(fileBytes)
+    ? fileBytes
+    : Buffer.from(fileBytes.buffer, fileBytes.byteOffset, fileBytes.byteLength);
   const start = performance.now();
 
-  const senderPriv = decryptPrivateKeyPkcs8Pem(senderPrivPem, senderPassword);
-  const recipientPub = loadRsaPublicKeySpkiPem(recipientPubPem);
-
   const safeFilename = sanitizeFilename(filename);
-  const sessionKey = crypto.randomBytes(SESSION_KEY_SIZE);
-  const nonce = crypto.randomBytes(NONCE_SIZE);
-  const aad = buildAadBytes(VAULT_VERSION, VAULT_CIPHER, safeFilename);
-
-  let ciphertext;
-  let encryptedSessionKey;
+  const senderPriv = decryptPrivateKeyPkcs8Pem(senderPrivPem, senderPassword);
+  let vaultData;
   try {
-    const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey, nonce, { authTagLength: GCM_TAG_SIZE });
-    cipher.setAAD(aad);
-    const encryptedBody = Buffer.concat([cipher.update(rawFileBytes), cipher.final()]);
-    const authTag = cipher.getAuthTag();
-    ciphertext = Buffer.concat([encryptedBody, authTag]);
+    const recipientPub = loadRsaPublicKeySpkiPem(recipientPubPem);
 
+    const sessionKey = crypto.randomBytes(SESSION_KEY_SIZE);
+    const nonce = crypto.randomBytes(NONCE_SIZE);
+    const aad = buildAadBytes(VAULT_VERSION, VAULT_CIPHER, safeFilename);
+
+    let ciphertext;
+    let encryptedSessionKey;
     try {
-      encryptedSessionKey = crypto.publicEncrypt(
-        {
-          key: recipientPub.keyObject,
-          padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
-          oaepHash: 'sha256',
-        },
-        sessionKey
-      );
-    } catch (_err) {
-      throw new WrongKeyError('Khóa công khai người nhận không thể bọc khóa phiên RSA-OAEP.');
+      const cipher = crypto.createCipheriv('aes-256-gcm', sessionKey, nonce, { authTagLength: GCM_TAG_SIZE });
+      cipher.setAAD(aad);
+      const encryptedBody = Buffer.concat([cipher.update(rawFileBytes), cipher.final()]);
+      const authTag = cipher.getAuthTag();
+      ciphertext = Buffer.concat([encryptedBody, authTag]);
+
+      try {
+        encryptedSessionKey = crypto.publicEncrypt(
+          {
+            key: recipientPub.keyObject,
+            padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+            oaepHash: 'sha256',
+          },
+          sessionKey
+        );
+      } catch (_err) {
+        throw new WrongKeyError('Khóa công khai người nhận không thể bọc khóa phiên RSA-OAEP.');
+      }
+    } finally {
+      sessionKey.fill(0);
     }
+
+    vaultData = {
+      version: VAULT_VERSION,
+      cipher: VAULT_CIPHER,
+      original_filename: safeFilename,
+      nonce_b64: nonce.toString('base64'),
+      encrypted_session_key_b64: encryptedSessionKey.toString('base64'),
+      ciphertext_b64: ciphertext.toString('base64'),
+    };
+
+    const canonicalBytes = buildCanonicalSigningBytes(vaultData);
+    const signature = crypto.sign('sha256', canonicalBytes, {
+      key: senderPriv.keyObject,
+      padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
+      saltLength: computePssMaxSaltLength(senderPriv.modulusBits),
+    });
+    vaultData.signature_b64 = signature.toString('base64');
   } finally {
-    sessionKey.fill(0);
+    senderPriv.pkcs8Der.fill(0);
   }
-
-  const vaultData = {
-    version: VAULT_VERSION,
-    cipher: VAULT_CIPHER,
-    original_filename: safeFilename,
-    nonce_b64: nonce.toString('base64'),
-    encrypted_session_key_b64: encryptedSessionKey.toString('base64'),
-    ciphertext_b64: ciphertext.toString('base64'),
-  };
-
-  const canonicalBytes = buildCanonicalSigningBytes(vaultData);
-  const signature = crypto.sign('sha256', canonicalBytes, {
-    key: senderPriv.keyObject,
-    padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
-    saltLength: computePssMaxSaltLength(senderPriv.modulusBits),
-  });
-  vaultData.signature_b64 = signature.toString('base64');
 
   const vaultBytes = Buffer.from(JSON.stringify(vaultData, null, 2), 'utf8');
   const elapsedMs = roundMs(performance.now() - start);
@@ -617,16 +646,20 @@ function verifyAndDecrypt(vaultBytes, recipientPrivPem, recipientPassword, sende
   // Bước 4: Giải bọc khóa phiên AES-256 bằng RSA-OAEP-SHA256
   let sessionKey;
   try {
-    sessionKey = crypto.privateDecrypt(
-      {
-        key: recipientPriv.keyObject,
-        padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
-        oaepHash: 'sha256',
-      },
-      encryptedSessionKey
-    );
-  } catch (_err) {
-    throw new WrongKeyError('Không thể giải mã khóa phiên: sai khóa riêng người nhận.');
+    try {
+      sessionKey = crypto.privateDecrypt(
+        {
+          key: recipientPriv.keyObject,
+          padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
+          oaepHash: 'sha256',
+        },
+        encryptedSessionKey
+      );
+    } catch (_err) {
+      throw new WrongKeyError('Không thể giải mã khóa phiên: sai khóa riêng người nhận.');
+    }
+  } finally {
+    recipientPriv.pkcs8Der.fill(0);
   }
 
   let plaintextBytes;
@@ -729,28 +762,31 @@ function tamperAndResignLayer2(
   }
 
   const senderPriv = decryptPrivateKeyPkcs8Pem(senderPrivPem, senderPassword);
+  try {
+    if (mode === 'ciphertext') {
+      ciphertext[0] ^= 0xff;
+      vaultData.ciphertext_b64 = ciphertext.toString('base64');
+    } else {
+      if (typeof newFilename !== 'string' || newFilename.trim().length === 0) {
+        throw new RangeError('Tên tệp giả mạo AAD không được để trống.');
+      }
+      let safeNew = sanitizeAadFilename(newFilename);
+      if (safeNew === vaultData.original_filename) {
+        safeNew = `gia_mao_${safeNew}`;
+      }
+      vaultData.original_filename = safeNew;
+    }
 
-  if (mode === 'ciphertext') {
-    ciphertext[0] ^= 0xff;
-    vaultData.ciphertext_b64 = ciphertext.toString('base64');
-  } else {
-    if (typeof newFilename !== 'string' || newFilename.trim().length === 0) {
-      throw new RangeError('Tên tệp giả mạo AAD không được để trống.');
-    }
-    let safeNew = sanitizeAadFilename(newFilename);
-    if (safeNew === vaultData.original_filename) {
-      safeNew = `gia_mao_${safeNew}`;
-    }
-    vaultData.original_filename = safeNew;
+    const canonicalBytes = buildCanonicalSigningBytes(vaultData);
+    const signature = crypto.sign('sha256', canonicalBytes, {
+      key: senderPriv.keyObject,
+      padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
+      saltLength: computePssMaxSaltLength(senderPriv.modulusBits),
+    });
+    vaultData.signature_b64 = signature.toString('base64');
+  } finally {
+    senderPriv.pkcs8Der.fill(0);
   }
-
-  const canonicalBytes = buildCanonicalSigningBytes(vaultData);
-  const signature = crypto.sign('sha256', canonicalBytes, {
-    key: senderPriv.keyObject,
-    padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
-    saltLength: computePssMaxSaltLength(senderPriv.modulusBits),
-  });
-  vaultData.signature_b64 = signature.toString('base64');
 
   return Buffer.from(JSON.stringify(vaultData, null, 2), 'utf8');
 }

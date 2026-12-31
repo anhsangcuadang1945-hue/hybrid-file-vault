@@ -161,7 +161,7 @@ describe('Desktop Core Crypto Engine (Task 3)', () => {
       assert.strictEqual(sanitizeFilename(null), 'khong_ten.bin');
     });
 
-    it('serializes canonicalJsonAscii identically to Python ensure_ascii=True', () => {
+    it('serializes canonicalJsonAscii identically to Python ensure_ascii=True including U+007F', () => {
       const out = canonicalJsonAscii({
         version: '1.0',
         original_filename: 'báo_cáo_Đ_🔐.pdf',
@@ -171,10 +171,67 @@ describe('Desktop Core Crypto Engine (Task 3)', () => {
         out,
         '{"cipher":"AES-256-GCM","original_filename":"b\\u00e1o_c\\u00e1o_\\u0110_\\ud83d\\udd10.pdf","version":"1.0"}'
       );
-      // Pure ASCII check (every char code <= 0x7f)
+      assert.strictEqual(canonicalJsonAscii('\x7f'), '"\\u007f"');
+      assert.strictEqual(canonicalJsonAscii({ del: 'a\x7fb' }), '{"del":"a\\u007fb"}');
+      // Pure printable ASCII check (every char code in 0x20..0x7e)
       for (let i = 0; i < out.length; i += 1) {
-        assert.ok(out.charCodeAt(i) <= 0x7f);
+        assert.ok(out.charCodeAt(i) >= 0x20 && out.charCodeAt(i) <= 0x7e);
       }
+    });
+
+    it('parseVaultJsonStrict handles complex escapes, rejects invalid escapes/control chars, and parses multi-MB .vault fast', () => {
+      const complexJson =
+        '{"empty":"","lead":"\\"hello","trail":"world\\\\","all":"\\"\\\\\\/\\b\\f\\n\\r\\t","unicode":"b\\u00e1o_\\u0110_\\ud83d\\udd10","adjacent":"\\n\\t\\"\\\\\\u0041","mixed":"prefix-12345\\nmiddle-67890\\t\\u007f-suffix"}';
+      const parsed = parseVaultJsonStrict(Buffer.from(complexJson, 'utf8'));
+      assert.deepStrictEqual(parsed, {
+        empty: '',
+        lead: '"hello',
+        trail: 'world\\',
+        all: '"\\/\b\f\n\r\t',
+        unicode: 'báo_Đ_🔐',
+        adjacent: '\n\t"\\A',
+        mixed: 'prefix-12345\nmiddle-67890\t\x7f-suffix',
+      });
+
+      // Control character, invalid escape, truncated escape, and unterminated string rejection
+      const invalidStringSamples = [
+        '{"a":"line1\nline2"}',
+        '{"a":"tab\there"}',
+        '{"a":"null\x00byte"}',
+        '{"a":"ctrl\x1fchar"}',
+        '{"a":"bad\\xescape"}',
+        '{"a":"short\\u12"}',
+        '{"a":"badhex\\u123g"}',
+        '{"a":"truncated\\',
+        '{"a":"unterminated',
+        '{"a":"',
+      ];
+      for (const sample of invalidStringSamples) {
+        assert.throws(
+          () => parseVaultJsonStrict(Buffer.from(sample, 'utf8')),
+          MalformedVaultError,
+          `Expected MalformedVaultError for: ${JSON.stringify(sample)}`
+        );
+      }
+
+      // Multi-MB .vault fast-path parse & roundtrip check (10 MB payload)
+      const tenMb = crypto.randomBytes(10 * 1024 * 1024);
+      const { vaultBytes } = encryptAndSign(
+        tenMb,
+        'du_lieu_lon_10mb.bin',
+        bob.publicPem,
+        alice.privatePem,
+        alice.password
+      );
+      const t0 = performance.now();
+      const dec = verifyAndDecrypt(vaultBytes, bob.privatePem, bob.password, alice.publicPem);
+      const elapsedMs = performance.now() - t0;
+      assert.ok(dec.plaintext_bytes.equals(tenMb));
+      assert.strictEqual(dec.filename, 'du_lieu_lon_10mb.bin');
+      assert.ok(
+        elapsedMs < 1500,
+        `10 MB verifyAndDecrypt took too long (${elapsedMs.toFixed(1)} ms); parseString fast path regressed`
+      );
     });
 
     it('parseVaultJsonStrict rejects duplicate keys (including escaped keys), arrays, and invalid UTF-8', () => {
@@ -411,6 +468,21 @@ describe('Desktop Core Crypto Engine (Task 3)', () => {
       const dec = verifyAndDecrypt(vaultBytes, bob.privatePem, bob.password, k3072.publicPem);
       assert.ok(dec.plaintext_bytes.equals(msg));
     });
+
+    it('accepts Uint8Array subarray with non-zero byteOffset without corrupting slice bounds', () => {
+      const backing = crypto.randomBytes(256);
+      const view = new Uint8Array(backing.buffer, 37, 113);
+      const { vaultBytes, summary } = encryptAndSign(
+        view,
+        'slice_view.bin',
+        bob.publicPem,
+        alice.privatePem,
+        alice.password
+      );
+      assert.strictEqual(summary.plaintext_size, 113);
+      const dec = verifyAndDecrypt(vaultBytes, bob.privatePem, bob.password, alice.publicPem);
+      assert.ok(dec.plaintext_bytes.equals(Buffer.from(view)));
+    });
   });
 
   describe('TC-02: Non-deterministic ciphertext & no sha256_plaintext leakage', () => {
@@ -485,6 +557,64 @@ describe('Desktop Core Crypto Engine (Task 3)', () => {
         InvalidSignatureError
       );
       assert.throws(() => tamperVaultBytes(vaultBytes, 'nonce'), Error);
+    });
+
+    it('rejects valid 6-field .vault signed with non-MAX RSA-PSS saltLength (32 instead of 222)', () => {
+      const { vaultBytes } = encryptAndSign(
+        Buffer.from('Kiểm thử từ chối RSA-PSS saltLength != MAX_LENGTH', 'utf8'),
+        'pss_salt_32.txt',
+        bob.publicPem,
+        alice.privatePem,
+        alice.password
+      );
+      const vaultObj = JSON.parse(vaultBytes.toString('utf8'));
+      const canonical = Buffer.from(
+        canonicalJsonAscii({
+          version: vaultObj.version,
+          cipher: vaultObj.cipher,
+          original_filename: vaultObj.original_filename,
+          nonce_b64: vaultObj.nonce_b64,
+          encrypted_session_key_b64: vaultObj.encrypted_session_key_b64,
+          ciphertext_b64: vaultObj.ciphertext_b64,
+        }),
+        'utf8'
+      );
+
+      const alicePriv = decryptPrivateKeyPkcs8Pem(alice.privatePem, alice.password);
+      let sigSalt32;
+      try {
+        sigSalt32 = crypto.sign('sha256', canonical, {
+          key: alicePriv.keyObject,
+          padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 32,
+        });
+      } finally {
+        alicePriv.pkcs8Der.fill(0);
+      }
+
+      // Confirm signature itself is valid under saltLength=32 (so failure is strictly due to PSS MAX_LENGTH policy)
+      const alicePub = loadRsaPublicKeySpkiPem(alice.publicPem);
+      assert.strictEqual(
+        crypto.verify(
+          'sha256',
+          canonical,
+          {
+            key: alicePub.keyObject,
+            padding: crypto.constants.RSA_PKCS1_PSS_PADDING,
+            saltLength: 32,
+          },
+          sigSalt32
+        ),
+        true
+      );
+
+      vaultObj.signature_b64 = sigSalt32.toString('base64');
+      const forgedVaultBytes = Buffer.from(JSON.stringify(vaultObj, null, 2), 'utf8');
+
+      assert.throws(
+        () => verifyAndDecrypt(forgedVaultBytes, bob.privatePem, bob.password, alice.publicPem),
+        InvalidSignatureError
+      );
     });
   });
 
@@ -708,6 +838,12 @@ describe('Desktop Core Crypto Engine (Task 3)', () => {
         Buffer.from(JSON.stringify({ ...base, cipher: 'AES-256-CBC' }), 'utf8'),
         Buffer.from(JSON.stringify({ ...base, original_filename: '   ' }), 'utf8'),
         Buffer.from(JSON.stringify({ ...base, ciphertext_b64: '!!!khong-phai-base64!!!' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: '    ' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: '====' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: 'AB==' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: 'A-_=' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: 'AA\n=' }), 'utf8'),
+        Buffer.from(JSON.stringify({ ...base, signature_b64: 'AAA' }), 'utf8'),
         Buffer.from(
           JSON.stringify({ ...base, nonce_b64: Buffer.alloc(16, 1).toString('base64') }),
           'utf8'
