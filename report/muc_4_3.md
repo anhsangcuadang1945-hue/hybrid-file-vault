@@ -8,7 +8,7 @@ Hệ thống được thiết kế tối giản phụ thuộc nhằm hạn chế
 
 - **Phương thức 1 — Bản thực thi độc lập Windows Desktop (`HybridFileVault.exe`):**
   - *Yêu cầu hệ thống:* Máy tính chạy Windows 10 hoặc Windows 11 (kiến trúc `x86_64`), tối thiểu 4 GB RAM, không yêu cầu kết nối mạng Internet.
-  - *Triển khai:* Giải nén gói phân phối `HybridFileVault-win32-x64.zip` vào thư mục cục bộ và kích đúp trực tiếp tệp `HybridFileVault.exe`. Ứng dụng tự đóng gói toàn bộ nhân thực thi mật mã và khóa cứng chính sách an toàn nội dung (*Content Security Policy*) chặn hoàn toàn truy vấn mạng ra ngoài.
+  - *Triển khai:* Giải nén gói phân phối `HybridFileVault-win32-x64-portable.zip` vào thư mục cục bộ và kích đúp trực tiếp tệp `HybridFileVault.exe`. Ứng dụng tự đóng gói toàn bộ nhân thực thi mật mã và khóa cứng chính sách an toàn nội dung (*Content Security Policy*) chặn hoàn toàn truy vấn mạng ra ngoài.
 
 - **Phương thức 2 — Môi trường mã nguồn Python và giao diện Streamlit (`ui/app.py`):**
   - *Yêu cầu hệ thống:* Python phiên bản `3.10` trở lên (hỗ trợ Windows, Linux và macOS) cùng đúng 5 gói thư viện khai báo trong `requirements.txt` (`cryptography>=42.0.0`, `pycryptodome>=3.20.0`, `streamlit>=1.35.0`, `matplotlib>=3.8.0`, `pytest>=8.0.0`).

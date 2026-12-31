@@ -57,6 +57,7 @@ def test_avalanche_strict_vs_free_mode_and_cli() -> None:
         [sys.executable, str(REPO_ROOT / "scripts" / "avalanche_demo.py")],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=True,
     )
     assert "An toan thong tin 2026" in proc.stdout

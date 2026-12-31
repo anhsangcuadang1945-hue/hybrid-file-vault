@@ -10,6 +10,7 @@
 
 ```text
 hybrid-file-vault/
+├── .github/workflows/build-windows.yml # CI đóng gói Windows x64 & kiểm thử chéo (không tự động push)
 ├── requirements.txt                  # 5 gói chuẩn: cryptography, pycryptodome, streamlit, matplotlib, pytest
 ├── README.md                         # Tài liệu kỹ thuật & hướng dẫn vận hành toàn repo (tệp này)
 ├── core/
@@ -35,7 +36,8 @@ hybrid-file-vault/
 ├── tests/
 │   ├── test_vault.py                 # 8 ca kiểm thử lõi mật mã (TC-01..TC-06 + Phòng thủ Lớp 2 + Malformed)
 │   ├── test_scripts_and_benchmark.py # Kiểm thử thực nghiệm hiệu ứng thác đổ & đo hiệu năng
-│   └── test_ui_helpers.py            # Kiểm thử hàm bổ trợ UI, AST import & render headless Streamlit
+│   ├── test_ui_helpers.py            # Kiểm thử hàm bổ trợ UI, AST import & render headless Streamlit
+│   └── test_cross_interop.py         # Kiểm thử tương thích 2 chiều Python <-> Desktop JS & Electron BoringSSL
 └── desktop/                          # Ứng dụng Windows Desktop độc lập (HybridFileVault.exe, win32-x64)
 ```
 
@@ -63,7 +65,11 @@ streamlit run ui/app.py
 
 ### 2.2. Chạy bản thực thi độc lập Windows Desktop (`HybridFileVault.exe`)
 
-- Trên máy Windows 10/11 (`x64`) không cài Python: giải nén gói `HybridFileVault-win32-x64` trong `desktop/release/` và chạy trực tiếp **`HybridFileVault.exe`**.
+- Trên máy Windows 10/11 (`x64`) không cài Python: giải nén gói `desktop/release/HybridFileVault-win32-x64-portable.zip` (hoặc chạy trực tiếp `desktop/release/HybridFileVault-win32-x64/HybridFileVault.exe`).
+- Đóng gói lại hoặc kiểm thử trực tiếp ứng dụng Desktop từ mã nguồn:
+  ```bash
+  cd desktop && npm install && npm test && npm run pack:all
+  ```
 - Mọi khóa `.pem` (`PKCS#8` / `SPKI`) và gói `.vault` tạo bởi `HybridFileVault.exe` tương thích hai chiều `100%` ở mức byte với `core/vault.py` và `ui/app.py`.
 
 ### 2.3. Các lệnh kiểm thử & thực nghiệm độc lập
