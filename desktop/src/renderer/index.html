@@ -1,0 +1,944 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';">
+  <title>Hybrid File Vault — Mã hóa Lai &amp; Chữ ký số Offline</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="M9 12l2 2 4-4"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Hybrid File Vault</h1>
+          <p class="brand-subtitle">Mã hóa Lai &amp; Chữ ký số Offline • PTIT Cơ sở An toàn thông tin</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="offline-pill" title="Ứng dụng chạy hoàn toàn ngoại tuyến, chặn mọi yêu cầu mạng ra ngoài">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>100% OFFLINE • AES-256-GCM + RSA-2048 (OAEP &amp; PSS)</span>
+        </div>
+        <button type="button" id="themeToggleBtn" class="btn btn-ghost btn-sm" aria-label="Chuyển đổi giao diện sáng/tối">
+          Chế độ Sáng
+        </button>
+      </div>
+    </header>
+
+    <!-- 4-Tab Navigation -->
+    <nav class="tab-nav" role="tablist" aria-label="Các chức năng chính">
+      <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab-target="keys">
+        <span class="tab-num">1</span>
+        <span class="tab-label">Quản lý khóa</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-target="encrypt">
+        <span class="tab-num">2</span>
+        <span class="tab-label">Mã hóa &amp; Ký số</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-target="decrypt">
+        <span class="tab-num">3</span>
+        <span class="tab-label">Giải mã &amp; Xác thực</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab-target="lab">
+        <span class="tab-num">4</span>
+        <span class="tab-label">Phòng thí nghiệm Bảo mật &amp; Hiệu năng</span>
+      </button>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- ==================== TAB 1: QUẢN LÝ KHÓA ==================== -->
+      <section class="tab-panel active" data-tab-panel="keys" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Quản lý cặp khóa RSA (PKCS#8 PBES2 &amp; SPKI)</h2>
+            <p class="muted">Sinh khóa riêng bảo vệ bằng mật khẩu (PBKDF2-HMAC-SHA256 + AES-256-CBC) và kiểm chứng Dấu vân tay SHA-256 chống tấn công MITM.</p>
+          </div>
+        </div>
+
+        <div class="grid-two">
+          <!-- Left: Key Generation Form -->
+          <div class="card">
+            <h3 class="card-title">Sinh cặp khóa RSA mới</h3>
+
+            <div class="form-group">
+              <label for="keyOwnerInput">Định danh chủ thể (tên tiền tố tệp khóa)</label>
+              <div class="input-with-chips">
+                <input type="text" id="keyOwnerInput" class="input" value="alice" placeholder="Ví dụ: alice, bob, eve...">
+                <div class="chip-row">
+                  <button type="button" class="chip-btn" data-owner-preset="alice">alice</button>
+                  <button type="button" class="chip-btn" data-owner-preset="bob">bob</button>
+                  <button type="button" class="chip-btn" data-owner-preset="eve">eve</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="keySizeSelect">Độ dài mô-đun khóa RSA</label>
+              <select id="keySizeSelect" class="input">
+                <option value="2048" selected>2048 bit (Chuẩn đề tài — Cân bằng tốc độ &amp; bảo mật)</option>
+                <option value="3072">3072 bit (Mở rộng — Khuyến nghị dài hạn)</option>
+                <option value="4096">4096 bit (Bảo mật tối đa — Sinh khóa chậm hơn)</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="keyPasswordInput">Mật khẩu bảo vệ khóa riêng (.pem)</label>
+              <div class="password-wrap">
+                <input type="password" id="keyPasswordInput" class="input" placeholder="Nhập mật khẩu bảo vệ khóa riêng..." autocomplete="off">
+                <button type="button" class="btn-eye" data-toggle-pw="keyPasswordInput" title="Hiện/Ẩn mật khẩu">Hiện</button>
+              </div>
+              <!-- Live PTIT §3.3.1.3 Strength Meter -->
+              <div class="strength-box" id="pwStrengthBox">
+                <div class="strength-header">
+                  <span class="strength-title">Đánh giá chuẩn PTIT (§3.3.1.3):</span>
+                  <span class="strength-level" id="pwStrengthLevel">Chưa nhập</span>
+                </div>
+                <div class="strength-track">
+                  <div class="strength-fill" id="pwStrengthBar"></div>
+                </div>
+                <div class="criteria-grid" id="pwCriteriaGrid">
+                  <span class="criterion-pill" id="critLen8">≥ 8 ký tự</span>
+                  <span class="criterion-pill" id="critLen10">≥ 10 (Quản trị)</span>
+                  <span class="criterion-pill" id="critUpper">Chữ hoa (A-Z)</span>
+                  <span class="criterion-pill" id="critLower">Chữ thường (a-z)</span>
+                  <span class="criterion-pill" id="critDigit">Chữ số (0-9)</span>
+                  <span class="criterion-pill" id="critSpecial">Ký tự đặc biệt</span>
+                </div>
+                <ul class="hint-list" id="pwHintsList"></ul>
+              </div>
+            </div>
+
+            <div class="action-row">
+              <button type="button" id="generateKeyBtn" class="btn btn-primary btn-lg">
+                Tạo cặp khóa RSA
+              </button>
+            </div>
+
+            <div id="keyGenError" class="alert alert-danger hidden" role="alert">
+              <div class="alert-head">
+                <span class="error-code-badge" id="keyGenErrorCode"></span>
+                <strong>Không thể tạo cặp khóa</strong>
+              </div>
+              <p id="keyGenErrorMsg"></p>
+            </div>
+          </div>
+
+          <!-- Right: Generated Key Output -->
+          <div class="card">
+            <h3 class="card-title">Kết quả cặp khóa vừa sinh</h3>
+
+            <div id="keyGenEmpty" class="empty-state">
+              <p class="empty-title">Chưa có cặp khóa nào được sinh trong phiên này</p>
+              <p class="muted">Nhập tên chủ thể (ví dụ <strong>alice</strong>, <strong>bob</strong>, <strong>eve</strong>) và mật khẩu bên trái rồi bấm <strong>Tạo cặp khóa RSA</strong>.</p>
+            </div>
+
+            <div id="keyGenResult" class="hidden">
+              <div class="badge-row">
+                <span class="badge badge-success">Sinh khóa thành công</span>
+                <span class="badge badge-info" id="keyGenSizeBadge">RSA-2048</span>
+                <span class="badge badge-neutral" id="keyGenSlugBadge">alice</span>
+              </div>
+
+              <div class="fp-card">
+                <div class="fp-header">
+                  <span>Dấu vân tay khóa công khai (SHA-256 Fingerprint — SPKI DER)</span>
+                  <button type="button" id="copyGenFpBtn" class="btn btn-ghost btn-xs">Sao chép Fingerprint</button>
+                </div>
+                <code class="mono-block fp-colon" id="keyGenFpColon"></code>
+                <div class="fp-sub">
+                  <span class="muted">HEX 64 ký tự:</span>
+                  <code class="mono-inline" id="keyGenFpHex"></code>
+                </div>
+              </div>
+
+              <div class="save-key-grid">
+                <button type="button" id="savePrivKeyBtn" class="btn btn-primary">
+                  Lưu khóa riêng (<span id="savePrivKeyLabel">alice_private.pem</span>)
+                </button>
+                <button type="button" id="savePubKeyBtn" class="btn btn-secondary">
+                  Lưu khóa công khai (<span id="savePubKeyLabel">alice_public.pem</span>)
+                </button>
+              </div>
+
+              <div class="info-note">
+                <strong>Lưu ý bảo mật:</strong> Giữ tuyệt mật tệp <code>_private.pem</code> và mật khẩu. Chỉ chia sẻ tệp <code>_public.pem</code> kèm đối chiếu <strong>SHA-256 Fingerprint</strong> qua kênh ngoài (gặp trực tiếp/điện thoại) để ngăn chặn đánh tráo khóa (MITM).
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Quick Public Key Fingerprint Inspector -->
+        <div class="card card-mt">
+          <div class="card-head-inline">
+            <div>
+              <h3 class="card-title">Soi nhanh Fingerprint tệp khóa công khai (.pem)</h3>
+              <p class="muted">Kéo-thả hoặc chọn tệp khóa công khai RSA bất kỳ để kiểm chứng dấu vân tay SHA-256 và độ dài bit trước khi tin cậy.</p>
+            </div>
+            <button type="button" id="inspectPubBrowseBtn" class="btn btn-secondary btn-sm">Chọn tệp .pem...</button>
+          </div>
+
+          <div id="inspectPubDropzone" class="dropzone dropzone-compact" tabindex="0">
+            <span class="dropzone-main" id="inspectPubStatus">Kéo-thả tệp khóa công khai (.pem) vào đây hoặc bấm "Chọn tệp .pem..."</span>
+          </div>
+
+          <div id="inspectPubResult" class="fp-card hidden">
+            <div class="fp-header">
+              <span>Kết quả kiểm tra: <strong id="inspectPubName"></strong> • <span class="badge badge-info" id="inspectPubBits"></span></span>
+              <button type="button" id="copyInspectFpBtn" class="btn btn-ghost btn-xs">Sao chép Fingerprint</button>
+            </div>
+            <code class="mono-block fp-colon" id="inspectPubColon"></code>
+            <div class="fp-sub">
+              <span class="muted">HEX 64 ký tự:</span>
+              <code class="mono-inline" id="inspectPubHex"></code>
+            </div>
+          </div>
+
+          <div id="inspectPubError" class="alert alert-danger hidden" role="alert">
+            <div class="alert-head">
+              <span class="error-code-badge" id="inspectPubErrorCode"></span>
+              <strong>Khóa công khai không hợp lệ</strong>
+            </div>
+            <p id="inspectPubErrorMsg"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 2: MÃ HÓA & KÝ SỐ ==================== -->
+      <section class="tab-panel" data-tab-panel="encrypt" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Mã hóa &amp; Ký số tệp (Encrypt-then-Sign)</h2>
+            <p class="muted">AES-256-GCM (kèm AAD bảo vệ tên tệp gốc) + Bọc khóa phiên RSA-OAEP-SHA256 + Ký số RSA-PSS-SHA256 trên 6 trường chuẩn hóa.</p>
+          </div>
+        </div>
+
+        <div class="grid-three">
+          <!-- Step 1: Plaintext file -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Bước 1</span>
+              <h3>Tệp bản rõ cần mã hóa</h3>
+            </div>
+            <div id="encFileDropzone" class="dropzone" tabindex="0">
+              <p class="dropzone-main" id="encFileLabel">Kéo-thả tệp bất kỳ vào đây</p>
+              <p class="dropzone-sub" id="encFileMeta">Hỗ trợ tệp tiếng Việt, tệp nhị phân, tệp rỗng 0 byte (tối đa 512 MB)</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="encFileBrowseBtn" class="btn btn-secondary btn-sm">Chọn tệp bản rõ...</button>
+              <button type="button" id="encFileClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+          </div>
+
+          <!-- Step 2: Recipient Public Key -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Bước 2</span>
+              <h3>Khóa công khai người nhận</h3>
+            </div>
+            <div id="encRecipPubDropzone" class="dropzone" tabindex="0">
+              <p class="dropzone-main" id="encRecipPubLabel">Kéo-thả bob_public.pem vào đây</p>
+              <p class="dropzone-sub" id="encRecipPubMeta">Dùng để bọc khóa phiên AES-256 bằng RSA-OAEP</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="encRecipPubBrowseBtn" class="btn btn-secondary btn-sm">Chọn khóa công khai...</button>
+              <button type="button" id="encRecipPubClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+            <div id="encRecipFpBox" class="mini-fp hidden">
+              <div class="mini-fp-head">
+                <span class="badge badge-info" id="encRecipBits">RSA-2048</span>
+                <span>SHA-256 Fingerprint (Đối chiếu MITM)</span>
+              </div>
+              <code class="mono-xs" id="encRecipFpText"></code>
+            </div>
+            <div id="encRecipFpErr" class="mini-err hidden"></div>
+          </div>
+
+          <!-- Step 3: Sender Private Key & Password -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Bước 3</span>
+              <h3>Khóa riêng người gửi &amp; Mật khẩu</h3>
+            </div>
+            <div id="encSenderPrivDropzone" class="dropzone dropzone-sm" tabindex="0">
+              <p class="dropzone-main" id="encSenderPrivLabel">Kéo-thả alice_private.pem vào đây</p>
+              <p class="dropzone-sub" id="encSenderPrivMeta">Dùng để tạo chữ ký số RSA-PSS-SHA256</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="encSenderPrivBrowseBtn" class="btn btn-secondary btn-sm">Chọn khóa riêng...</button>
+              <button type="button" id="encSenderPrivClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+            <div class="form-group form-group-compact">
+              <label for="encSenderPassword">Mật khẩu mở khóa riêng người gửi</label>
+              <div class="password-wrap">
+                <input type="password" id="encSenderPassword" class="input" placeholder="Nhập mật khẩu khóa riêng người gửi..." autocomplete="off">
+                <button type="button" class="btn-eye" data-toggle-pw="encSenderPassword" title="Hiện/Ẩn mật khẩu">Hiện</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="center-action-bar">
+          <button type="button" id="encryptRunBtn" class="btn btn-primary btn-lg">
+            Mã hóa &amp; Ký số (Encrypt-then-Sign)
+          </button>
+        </div>
+
+        <!-- Encrypt Error -->
+        <div id="encErrorBox" class="alert alert-danger hidden" role="alert">
+          <div class="alert-head">
+            <span class="error-code-badge" id="encErrorCode"></span>
+            <strong>Mã hóa &amp; Ký số thất bại</strong>
+          </div>
+          <p id="encErrorMsg"></p>
+        </div>
+
+        <!-- Encrypt Success -->
+        <div id="encResultBox" class="card result-card result-success hidden">
+          <div class="result-top">
+            <div class="badge-row">
+              <span class="badge badge-success badge-lg">Đã mã hóa AES-256-GCM + AAD &amp; Ký số RSA-PSS</span>
+            </div>
+            <div class="action-row">
+              <button type="button" id="encSaveVaultBtn" class="btn btn-primary">Lưu gói .vault...</button>
+              <button type="button" id="encSendToDecryptBtn" class="btn btn-secondary">Đưa sang Tab 3 (Giải mã)</button>
+              <button type="button" id="encSendToTamperBtn" class="btn btn-ghost">Đưa sang Tab 4A (Tamper Lab)</button>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-tile">
+              <span class="metric-label">Tên tệp gốc (bảo vệ bởi AAD)</span>
+              <strong class="metric-value" id="encResFilename"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Kích thước bản rõ</span>
+              <strong class="metric-value" id="encResPlainSize"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Kích thước gói .vault</span>
+              <strong class="metric-value" id="encResVaultSize"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Thời gian xử lý</span>
+              <strong class="metric-value" id="encResElapsed"></strong>
+            </div>
+          </div>
+
+          <div class="fp-card">
+            <div class="fp-header">
+              <span>Mã băm SHA-256 Bản rõ (phục vụ đối chiếu TC-01 — KHÔNG lưu trong tệp .vault)</span>
+              <div class="inline-btns">
+                <button type="button" id="encCopyShaBtn" class="btn btn-ghost btn-xs">Sao chép SHA-256</button>
+                <button type="button" id="encPushShaToTab3Btn" class="btn btn-secondary btn-xs">Chuyển SHA-256 sang Tab 3</button>
+              </div>
+            </div>
+            <code class="mono-block" id="encResSha256"></code>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 3: GIẢI MÃ & XÁC THỰC ==================== -->
+      <section class="tab-panel" data-tab-panel="decrypt" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Giải mã &amp; Xác thực 5 Bước (Defense-in-Depth)</h2>
+            <p class="muted">Xác thực chữ ký số RSA-PSS (Lớp 1) TRƯỚC khi mở khóa riêng người nhận, sau đó giải bọc RSA-OAEP và kiểm chứng thẻ toàn vẹn AES-256-GCM + AAD (Lớp 2).</p>
+          </div>
+        </div>
+
+        <div id="decHandoffBanner" class="handoff-banner hidden">
+          <span id="decHandoffText"></span>
+          <button type="button" id="decHandoffClearBtn" class="btn btn-ghost btn-xs">Xóa gói đang nạp</button>
+        </div>
+
+        <div class="grid-three">
+          <!-- Vault File -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Đầu vào 1</span>
+              <h3>Gói tin .vault</h3>
+            </div>
+            <div id="decVaultDropzone" class="dropzone" tabindex="0">
+              <p class="dropzone-main" id="decVaultLabel">Kéo-thả tệp .vault vào đây</p>
+              <p class="dropzone-sub" id="decVaultMeta">Hoặc đưa trực tiếp từ Tab 2 / Tab 4A (Tamper Lab)</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="decVaultBrowseBtn" class="btn btn-secondary btn-sm">Chọn tệp .vault...</button>
+              <button type="button" id="decVaultClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+          </div>
+
+          <!-- Sender Public Key -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Đầu vào 2</span>
+              <h3>Khóa công khai người gửi</h3>
+            </div>
+            <div id="decSenderPubDropzone" class="dropzone" tabindex="0">
+              <p class="dropzone-main" id="decSenderPubLabel">Kéo-thả alice_public.pem vào đây</p>
+              <p class="dropzone-sub" id="decSenderPubMeta">Dùng để xác thực chữ ký RSA-PSS ở Bước 2</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="decSenderPubBrowseBtn" class="btn btn-secondary btn-sm">Chọn khóa công khai...</button>
+              <button type="button" id="decSenderPubClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+            <div id="decSenderFpBox" class="mini-fp hidden">
+              <div class="mini-fp-head">
+                <span class="badge badge-info" id="decSenderBits">RSA-2048</span>
+                <span>SHA-256 Fingerprint người gửi</span>
+              </div>
+              <code class="mono-xs" id="decSenderFpText"></code>
+            </div>
+            <div id="decSenderFpErr" class="mini-err hidden"></div>
+          </div>
+
+          <!-- Recipient Private Key & Password -->
+          <div class="card">
+            <div class="step-card-head">
+              <span class="step-pill">Đầu vào 3</span>
+              <h3>Khóa riêng người nhận &amp; Mật khẩu</h3>
+            </div>
+            <div id="decRecipPrivDropzone" class="dropzone dropzone-sm" tabindex="0">
+              <p class="dropzone-main" id="decRecipPrivLabel">Kéo-thả bob_private.pem vào đây</p>
+              <p class="dropzone-sub" id="decRecipPrivMeta">Dùng để giải bọc khóa phiên RSA-OAEP ở Bước 3–4</p>
+            </div>
+            <div class="card-footer-actions">
+              <button type="button" id="decRecipPrivBrowseBtn" class="btn btn-secondary btn-sm">Chọn khóa riêng...</button>
+              <button type="button" id="decRecipPrivClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+            </div>
+            <div class="form-group form-group-compact">
+              <label for="decRecipPassword">Mật khẩu mở khóa riêng người nhận</label>
+              <div class="password-wrap">
+                <input type="password" id="decRecipPassword" class="input" placeholder="Nhập mật khẩu khóa riêng người nhận..." autocomplete="off">
+                <button type="button" class="btn-eye" data-toggle-pw="decRecipPassword" title="Hiện/Ẩn mật khẩu">Hiện</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Optional TC-01 SHA-256 Comparison + Run Button -->
+        <div class="card card-mt">
+          <div class="decrypt-controls-row">
+            <div class="form-group grow-1">
+              <label for="decExpectedShaInput">Đối chiếu mã băm SHA-256 bản gốc (tùy chọn — kiểm chứng TC-01)</label>
+              <div class="inline-input-row">
+                <input type="text" id="decExpectedShaInput" class="input mono-input" placeholder="Dán mã SHA-256 64 ký tự hex từ Tab 2 để tự động so khớp..." autocomplete="off">
+                <button type="button" id="decClearExpectedShaBtn" class="btn btn-ghost btn-sm">Xóa</button>
+              </div>
+            </div>
+            <div class="decrypt-run-wrap">
+              <button type="button" id="decryptRunBtn" class="btn btn-primary btn-lg">
+                Xác thực &amp; Giải mã (5 Bước)
+              </button>
+            </div>
+          </div>
+
+          <!-- 5-Step Defense-in-Depth Pipeline -->
+          <div class="pipeline-wrap" aria-label="Quy trình xác thực 5 bước">
+            <div class="pipeline-step" data-pipe-step="1">
+              <span class="pipe-num">1</span>
+              <div class="pipe-text">
+                <strong>Cấu trúc .vault</strong>
+                <span>JSON + 7 trường</span>
+              </div>
+            </div>
+            <div class="pipeline-step" data-pipe-step="2">
+              <span class="pipe-num">2</span>
+              <div class="pipe-text">
+                <strong>Lớp 1: RSA-PSS</strong>
+                <span>Ký số trước mở khóa</span>
+              </div>
+            </div>
+            <div class="pipeline-step" data-pipe-step="3">
+              <span class="pipe-num">3</span>
+              <div class="pipe-text">
+                <strong>Mở khóa riêng</strong>
+                <span>PKCS#8 PBES2</span>
+              </div>
+            </div>
+            <div class="pipeline-step" data-pipe-step="4">
+              <span class="pipe-num">4</span>
+              <div class="pipe-text">
+                <strong>Bọc khóa phiên</strong>
+                <span>RSA-OAEP-SHA256</span>
+              </div>
+            </div>
+            <div class="pipeline-step" data-pipe-step="5">
+              <span class="pipe-num">5</span>
+              <div class="pipe-text">
+                <strong>Lớp 2: AES-GCM</strong>
+                <span>Thẻ 128-bit + AAD</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Decrypt Error Card -->
+        <div id="decErrorBox" class="alert alert-danger alert-prominent hidden" role="alert">
+          <div class="alert-head">
+            <span class="error-code-badge error-code-lg" id="decErrorCode"></span>
+            <strong id="decErrorTitle">Xác thực &amp; Giải mã bị chặn an toàn</strong>
+          </div>
+          <p id="decErrorMsg"></p>
+          <p class="alert-footnote">Không có dữ liệu hỏng hoặc tệp rác nào được ghi ra ổ đĩa (Fail-closed).</p>
+        </div>
+
+        <!-- Decrypt Success Card -->
+        <div id="decResultBox" class="card result-card result-success hidden">
+          <div class="verify-badges-hero">
+            <div class="hero-badge hero-badge-green">
+              <span class="hero-check" aria-hidden="true">✓</span>
+              <div>
+                <div class="hero-badge-label">Chữ ký số RSA-PSS: HỢP LỆ</div>
+                <div class="hero-badge-sub">Xác thực nguồn gốc người gửi (Lớp 1)</div>
+              </div>
+            </div>
+            <div class="hero-badge hero-badge-green">
+              <span class="hero-check" aria-hidden="true">✓</span>
+              <div>
+                <div class="hero-badge-label">Toàn vẹn AES-256-GCM: HỢP LỆ</div>
+                <div class="hero-badge-sub">Thẻ xác thực 128-bit &amp; AAD nguyên vẹn (Lớp 2)</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-tile">
+              <span class="metric-label">Tên tệp gốc khôi phục</span>
+              <strong class="metric-value" id="decResFilename"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Kích thước khôi phục</span>
+              <strong class="metric-value" id="decResSize"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Thời gian xác thực &amp; giải mã</span>
+              <strong class="metric-value" id="decResElapsed"></strong>
+            </div>
+            <div class="metric-tile">
+              <span class="metric-label">Đối chiếu SHA-256 (TC-01)</span>
+              <strong class="metric-value" id="decResShaVerdict">Chưa nhập mã đối chiếu</strong>
+            </div>
+          </div>
+
+          <div class="fp-card">
+            <div class="fp-header">
+              <span>Mã băm SHA-256 Bản rõ khôi phục</span>
+              <button type="button" id="decCopyShaBtn" class="btn btn-ghost btn-xs">Sao chép SHA-256</button>
+            </div>
+            <code class="mono-block" id="decResSha256"></code>
+          </div>
+
+          <div class="action-row">
+            <button type="button" id="decSavePlaintextBtn" class="btn btn-primary btn-lg">
+              Lưu tệp gốc khôi phục...
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== TAB 4: PHÒNG THÍ NGHIỆM BẢO MẬT & HIỆU NĂNG ==================== -->
+      <section class="tab-panel" data-tab-panel="lab" role="tabpanel">
+        <div class="panel-header">
+          <div>
+            <h2>Phòng thí nghiệm Bảo mật &amp; Đo kiểm Hiệu năng</h2>
+            <p class="muted">Thực nghiệm trực tiếp Phòng thủ 2 Lớp (Tamper Lab), Hiệu ứng thác đổ SHA-256 (TV3) và Benchmark phần cứng trực tiếp (TV2).</p>
+          </div>
+        </div>
+
+        <div class="subtab-nav" role="tablist" aria-label="Phân khu thí nghiệm">
+          <button type="button" class="subtab-btn active" data-subtab-target="tamper">4A. Tamper Lab (Lớp 1 &amp; Lớp 2)</button>
+          <button type="button" class="subtab-btn" data-subtab-target="avalanche">4B. Hiệu ứng thác đổ SHA-256 (TV3)</button>
+          <button type="button" class="subtab-btn" data-subtab-target="benchmark">4C. Đo kiểm Hiệu năng (TV2)</button>
+        </div>
+
+        <!-- ===== 4A: TAMPER LAB ===== -->
+        <div class="subtab-panel active" data-subtab-panel="tamper">
+          <div class="grid-two">
+            <div class="card">
+              <h3 class="card-title">Cấu hình kịch bản giả lập tấn công gói .vault</h3>
+
+              <div class="form-group">
+                <label>Gói tin .vault gốc</label>
+                <div id="tamperVaultDropzone" class="dropzone dropzone-sm" tabindex="0">
+                  <p class="dropzone-main" id="tamperVaultLabel">Kéo-thả tệp .vault hợp lệ vào đây</p>
+                  <p class="dropzone-sub" id="tamperVaultMeta">Hoặc bấm "Đưa sang Tab 4A" từ Tab 2</p>
+                </div>
+                <div class="card-footer-actions">
+                  <button type="button" id="tamperVaultBrowseBtn" class="btn btn-secondary btn-sm">Chọn tệp .vault...</button>
+                  <button type="button" id="tamperVaultClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>Chọn chế độ tấn công</label>
+                <div class="segmented-control">
+                  <button type="button" class="seg-btn active" data-tamper-mode="layer1">Lớp 1 (TC-03 / TC-04)</button>
+                  <button type="button" class="seg-btn" data-tamper-mode="layer2">Lớp 2 (Lộ khóa ký — Ký lại)</button>
+                </div>
+              </div>
+
+              <!-- Layer 1 options -->
+              <div id="tamperLayer1Panel">
+                <div class="form-group">
+                  <label for="tamperL1Target">Mục tiêu lật 1 byte (<code>raw[0] ^= 0xFF</code>)</label>
+                  <select id="tamperL1Target" class="input">
+                    <option value="ciphertext">Bản mã ciphertext_b64 (TC-03) → InvalidSignatureError</option>
+                    <option value="signature">Chữ ký signature_b64 (TC-04) → InvalidSignatureError</option>
+                  </select>
+                </div>
+                <div class="info-note">
+                  <strong>Phòng thủ Lớp 1:</strong> Kẻ tấn công thay đổi 1 byte trên đường truyền nhưng không có khóa riêng người gửi. Khi đưa sang Tab 3, bước 2 (RSA-PSS) sẽ chặn đứng ngay lập tức TRƯỚC khi mở khóa riêng người nhận.
+                </div>
+              </div>
+
+              <!-- Layer 2 options -->
+              <div id="tamperLayer2Panel" class="hidden">
+                <div class="form-group">
+                  <label for="tamperL2Target">Mục tiêu sửa đổi rồi ký lại chữ ký RSA-PSS hợp lệ</label>
+                  <select id="tamperL2Target" class="input">
+                    <option value="ciphertext">Lật 1 byte bản mã ciphertext_b64 + ký lại → IntegrityError</option>
+                    <option value="aad">Đổi tên tệp gốc original_filename (AAD) + ký lại → IntegrityError</option>
+                  </select>
+                </div>
+
+                <div id="tamperAadNameGroup" class="form-group hidden">
+                  <label for="tamperNewFilenameInput">Tên tệp giả mạo chèn vào siêu dữ liệu AAD</label>
+                  <input type="text" id="tamperNewFilenameInput" class="input" value="tai_lieu_gia_mao_aad.pdf">
+                </div>
+
+                <div class="form-group">
+                  <label>Khóa riêng người gửi (giả lập kẻ tấn công chiếm được khóa ký)</label>
+                  <div id="tamperPrivDropzone" class="dropzone dropzone-compact" tabindex="0">
+                    <span class="dropzone-main" id="tamperPrivLabel">Kéo-thả alice_private.pem vào đây hoặc bấm Chọn</span>
+                  </div>
+                  <div class="card-footer-actions">
+                    <button type="button" id="tamperPrivBrowseBtn" class="btn btn-secondary btn-sm">Chọn khóa riêng người gửi...</button>
+                    <button type="button" id="tamperPrivClearBtn" class="btn btn-ghost btn-xs hidden">Bỏ chọn</button>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="tamperSenderPassword">Mật khẩu khóa riêng người gửi</label>
+                  <div class="password-wrap">
+                    <input type="password" id="tamperSenderPassword" class="input" placeholder="Nhập mật khẩu khóa riêng người gửi..." autocomplete="off">
+                    <button type="button" class="btn-eye" data-toggle-pw="tamperSenderPassword" title="Hiện/Ẩn mật khẩu">Hiện</button>
+                  </div>
+                </div>
+
+                <div class="info-note">
+                  <strong>Phòng thủ Lớp 2:</strong> Chữ ký RSA-PSS ở Bước 2 vẫn HỢP LỆ vì đã được ký lại. Tuy nhiên Bước 5 (AES-256-GCM + AAD) sẽ phát hiện thẻ xác thực 128-bit không khớp và ném <code>IntegrityError</code>!
+                </div>
+              </div>
+
+              <div class="action-row">
+                <button type="button" id="tamperRunBtn" class="btn btn-warning btn-lg">
+                  Tạo gói .vault giả lập tấn công
+                </button>
+              </div>
+
+              <div id="tamperErrorBox" class="alert alert-danger hidden" role="alert">
+                <div class="alert-head">
+                  <span class="error-code-badge" id="tamperErrorCode"></span>
+                  <strong>Không thể tạo gói giả lập</strong>
+                </div>
+                <p id="tamperErrorMsg"></p>
+              </div>
+            </div>
+
+            <!-- Tamper Result Card -->
+            <div class="card">
+              <h3 class="card-title">Gói tin đã bị sửa đổi (Sẵn sàng kiểm chứng)</h3>
+
+              <div id="tamperEmptyState" class="empty-state">
+                <p class="empty-title">Chưa có gói .vault bị sửa đổi</p>
+                <p class="muted">Chọn tệp <code>.vault</code> hợp lệ bên trái, chọn Lớp 1 hoặc Lớp 2 rồi bấm nút tạo gói tấn công để kiểm chứng trực tiếp tại Tab 3.</p>
+              </div>
+
+              <div id="tamperResultBox" class="hidden">
+                <div class="badge-row">
+                  <span class="badge badge-warning" id="tamperResModeBadge"></span>
+                  <span class="badge badge-danger" id="tamperResExpectedBadge"></span>
+                </div>
+
+                <div class="metrics-grid metrics-grid-2">
+                  <div class="metric-tile">
+                    <span class="metric-label">Tên tệp đề xuất</span>
+                    <strong class="metric-value" id="tamperResName"></strong>
+                  </div>
+                  <div class="metric-tile">
+                    <span class="metric-label">Kích thước gói mới</span>
+                    <strong class="metric-value" id="tamperResSize"></strong>
+                  </div>
+                </div>
+
+                <p class="muted" id="tamperResDesc"></p>
+
+                <div class="action-stack">
+                  <button type="button" id="tamperPushToTab3Btn" class="btn btn-primary btn-lg">
+                    Đưa thẳng sang Tab 3 để thử giải mã →
+                  </button>
+                  <button type="button" id="tamperSaveBtn" class="btn btn-secondary">
+                    Lưu gói bị sửa đổi (.vault)...
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== 4B: SHA-256 AVALANCHE EFFECT LAB (TV3) ===== -->
+        <div class="subtab-panel" data-subtab-panel="avalanche">
+          <div class="card">
+            <div class="card-head-inline">
+              <div>
+                <h3 class="card-title">Thực nghiệm Hiệu ứng thác đổ SHA-256 (Avalanche Effect — TV3)</h3>
+                <p class="muted">Thay đổi đúng 1 ký tự đầu vào làm đảo ngẫu nhiên ~50% tổng số 256 bit đầu ra SHA-256.</p>
+              </div>
+              <button type="button" id="avalanchePresetBtn" class="btn btn-secondary btn-sm">
+                Nạp mẫu chuẩn báo cáo (2026 vs 2027)
+              </button>
+            </div>
+
+            <div class="grid-two">
+              <div class="form-group">
+                <label for="avTextA">Chuỗi đầu vào A</label>
+                <input type="text" id="avTextA" class="input mono-input" value="An toan thong tin 2026">
+              </div>
+              <div class="form-group">
+                <label for="avTextB">Chuỗi đầu vào B</label>
+                <input type="text" id="avTextB" class="input mono-input" value="An toan thong tin 2027">
+              </div>
+            </div>
+
+            <div class="av-controls-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="avStrictCheck" checked>
+                <span>Kiểm tra nghiêm ngặt: A và B phải khác nhau đúng 1 ký tự</span>
+              </label>
+              <button type="button" id="avRunBtn" class="btn btn-primary">Phân tích SHA-256 Avalanche</button>
+            </div>
+
+            <div id="avErrorBox" class="alert alert-danger hidden" role="alert">
+              <div class="alert-head">
+                <span class="error-code-badge" id="avErrorCode"></span>
+                <strong>Đầu vào không thỏa điều kiện thực nghiệm</strong>
+              </div>
+              <p id="avErrorMsg"></p>
+            </div>
+
+            <div id="avResultBox" class="av-result hidden">
+              <div class="av-hero-metrics">
+                <div class="av-big-stat">
+                  <span class="metric-label">Số bit bị đảo / Tổng số bit</span>
+                  <strong class="av-stat-val" id="avDiffBits">140 / 256 bit</strong>
+                </div>
+                <div class="av-big-stat av-big-stat-accent">
+                  <span class="metric-label">Tỷ lệ thay đổi (Kỳ vọng lý thuyết ~50%)</span>
+                  <strong class="av-stat-val" id="avPercentVi">54,69%</strong>
+                </div>
+              </div>
+
+              <div class="grid-two av-visual-grid">
+                <div class="fp-card">
+                  <div class="fp-header">
+                    <span>So sánh Hex SHA-256 (tô sáng các ký tự hex khác nhau)</span>
+                  </div>
+                  <div class="hex-diff-row">
+                    <span class="hex-tag">SHA-256(A)</span>
+                    <div class="hex-chars" id="avHexDiffA"></div>
+                  </div>
+                  <div class="hex-diff-row">
+                    <span class="hex-tag">SHA-256(B)</span>
+                    <div class="hex-chars" id="avHexDiffB"></div>
+                  </div>
+                </div>
+
+                <div class="fp-card">
+                  <div class="fp-header">
+                    <span>Ma trận XOR 256-bit (16 × 16 bit)</span>
+                    <div class="bit-legend">
+                      <span class="legend-item"><i class="swatch swatch-flipped"></i>Bit đảo (1)</span>
+                      <span class="legend-item"><i class="swatch swatch-same"></i>Giữ nguyên (0)</span>
+                    </div>
+                  </div>
+                  <div id="avBitMatrix" class="bit-matrix" role="img" aria-label="Ma trận 16x16 biểu diễn 256 bit XOR giữa SHA-256(A) và SHA-256(B)"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== 4C: BENCHMARK LAB (TV2) ===== -->
+        <div class="subtab-panel" data-subtab-panel="benchmark">
+          <!-- Hardware Info & Controls -->
+          <div class="card">
+            <div class="card-head-inline">
+              <div>
+                <h3 class="card-title">Đo kiểm Hiệu năng Mật mã (TV2 — Đối xứng &amp; Mã hóa Lai 190B)</h3>
+                <p class="muted">So sánh thực nghiệm DES-CBC, 3-DES-CBC, AES-128-GCM, AES-256-GCM và lý giải sự cần thiết của Mã hóa Lai (AES-256-GCM vs RSA-2048-OAEP).</p>
+              </div>
+              <span class="badge badge-info" id="benchSourceBadge">Đang tải...</span>
+            </div>
+
+            <div class="metrics-grid" id="benchEnvGrid">
+              <div class="metric-tile">
+                <span class="metric-label">Bộ xử lý (CPU)</span>
+                <strong class="metric-value metric-value-sm" id="benchEnvCpu">—</strong>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Bộ nhớ (RAM)</span>
+                <strong class="metric-value metric-value-sm" id="benchEnvRam">—</strong>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Hệ điều hành</span>
+                <strong class="metric-value metric-value-sm" id="benchEnvOs">—</strong>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Môi trường thực thi</span>
+                <strong class="metric-value metric-value-sm" id="benchEnvRuntime">—</strong>
+              </div>
+            </div>
+
+            <div class="bench-controls-bar">
+              <div class="bench-preset-wrap">
+                <label for="benchPresetSelect">Cấu hình đo trực tiếp:</label>
+                <select id="benchPresetSelect" class="input input-inline">
+                  <option value="quick" selected>Nhanh — 1 / 5 / 10 MB (3 lượt + 200 lượt 190B)</option>
+                  <option value="standard">Chuẩn báo cáo — 1 / 10 / 50 MB (5 lượt + 200 lượt 190B)</option>
+                </select>
+              </div>
+              <div class="inline-btns">
+                <button type="button" id="benchRunLiveBtn" class="btn btn-primary">Chạy Benchmark trực tiếp trên máy này</button>
+                <button type="button" id="benchReloadSavedBtn" class="btn btn-secondary">Nạp kết quả đã lưu</button>
+                <button type="button" id="benchExportJsonBtn" class="btn btn-ghost" disabled>Xuất JSON...</button>
+              </div>
+            </div>
+
+            <div id="benchProgressBox" class="bench-progress hidden">
+              <div class="bench-progress-top">
+                <strong id="benchProgressText">Đang đo kiểm trực tiếp trên CPU máy này...</strong>
+                <span id="benchProgressPct">0%</span>
+              </div>
+              <div class="strength-track">
+                <div class="strength-fill strength-fill-info" id="benchProgressBar"></div>
+              </div>
+            </div>
+
+            <div id="benchErrorBox" class="alert alert-danger hidden" role="alert">
+              <div class="alert-head">
+                <span class="error-code-badge" id="benchErrorCode"></span>
+                <strong>Lỗi đo kiểm hiệu năng</strong>
+              </div>
+              <p id="benchErrorMsg"></p>
+            </div>
+          </div>
+
+          <!-- Empty State if no benchmark loaded -->
+          <div id="benchEmptyState" class="card card-mt empty-state hidden">
+            <p class="empty-title">Chưa có dữ liệu benchmark nào được nạp</p>
+            <p class="muted">Bấm <strong>Chạy Benchmark trực tiếp trên máy này</strong> để đo hiệu năng thực tế ngay trên phần cứng hiện tại.</p>
+          </div>
+
+          <!-- Charts & Tables -->
+          <div id="benchContentWrap" class="hidden">
+            <!-- Chart 1: Symmetric Speed Dual Panel -->
+            <div class="card card-mt">
+              <div class="card-head-inline">
+                <div>
+                  <h3 class="card-title">Biểu đồ 1: Hiệu năng Mã hóa &amp; Giải mã đối xứng theo kích thước tệp</h3>
+                  <p class="muted">So sánh thời gian trung bình (ms) giữa DES-CBC, 3-DES-CBC, AES-128-GCM và AES-256-GCM.</p>
+                </div>
+                <div class="segmented-control segmented-sm">
+                  <button type="button" class="seg-btn active" data-sym-scale="linear">Tuyến tính</button>
+                  <button type="button" class="seg-btn" data-sym-scale="log">Log10</button>
+                </div>
+              </div>
+              <div id="chartSymmetricContainer" class="svg-chart-wrap"></div>
+            </div>
+
+            <!-- Chart 2: AES vs RSA 190B Log10 Scale -->
+            <div class="card card-mt">
+              <div class="card-head-inline">
+                <div>
+                  <h3 class="card-title">Biểu đồ 2: So sánh AES-256-GCM và RSA-2048-OAEP trên khối 190 byte (Thang Log10)</h3>
+                  <p class="muted">190 byte là ngưỡng tối đa một khối RSA-2048-OAEP-SHA256. Nhãn số ms chính xác hiển thị trên từng cột.</p>
+                </div>
+              </div>
+              <div id="benchSpeedupCallout" class="speedup-callout hidden"></div>
+              <div id="chartHybridContainer" class="svg-chart-wrap"></div>
+            </div>
+
+            <!-- Tables -->
+            <div class="grid-two card-mt">
+              <div class="card">
+                <h3 class="card-title">Bảng số liệu đối xứng (file_benchmarks)</h3>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Thuật toán</th>
+                        <th class="num">Kích thước</th>
+                        <th class="num">Mã hóa (ms)</th>
+                        <th class="num">Giải mã (ms)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="benchFileTableBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <h3 class="card-title">Bảng so sánh 190 byte (hybrid_comparison_190b)</h3>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Thuật toán</th>
+                        <th class="num">Mã hóa (ms)</th>
+                        <th class="num">Giải mã (ms)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="benchHybridTableBody"></tbody>
+                  </table>
+                </div>
+                <div class="info-note card-mt-sm">
+                  <strong>Kết luận thiết kế:</strong> Do RSA-2048-OAEP chỉ mã hóa tối đa 190 byte/khối và chậm hơn hàng trăm lần so với AES-256-GCM, <em>Hybrid File Vault</em> dùng AES-256-GCM mã hóa toàn bộ tệp và chỉ dùng RSA-2048-OAEP bọc khóa phiên 32 byte.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Status Bar -->
+    <footer class="status-bar">
+      <div class="status-left">
+        <span class="status-badge">Ngoại tuyến hoàn toàn</span>
+        <span id="statusRuntimeText" class="muted">Đang khởi tạo...</span>
+      </div>
+      <div class="status-right muted">
+        Hợp đồng mật mã tương thích 100% giữa Desktop Windows &amp; Python core/vault.py
+      </div>
+    </footer>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
