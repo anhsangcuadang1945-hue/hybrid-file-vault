@@ -37,7 +37,22 @@ from ui.helpers import (  # noqa: E402
 )
 
 CLI_BRIDGE_PATH = REPO_ROOT / "desktop" / "scripts" / "cli-interop.js"
-ELECTRON_BIN_PATH = REPO_ROOT / "desktop" / "node_modules" / ".bin" / "electron"
+ELECTRON_PKG_DIR = REPO_ROOT / "desktop" / "node_modules" / "electron"
+
+
+def _resolve_electron_command() -> list[str]:
+    """Xác định lệnh thực thi Electron đa nền tảng (đọc path.txt -> dist/<rel_path>, fallback node cli.js)."""
+    path_txt = ELECTRON_PKG_DIR / "path.txt"
+    if path_txt.is_file():
+        rel_path = path_txt.read_text(encoding="utf-8").strip()
+        if rel_path:
+            electron_bin = ELECTRON_PKG_DIR / "dist" / rel_path
+            if electron_bin.is_file():
+                return [str(electron_bin)]
+
+    cli_js = ELECTRON_PKG_DIR / "cli.js"
+    assert cli_js.is_file(), f"Thiếu binary hoặc cli.js của Electron tại: {ELECTRON_PKG_DIR}"
+    return ["node", str(cli_js)]
 
 
 def _b64e(raw: bytes) -> str:
@@ -54,8 +69,7 @@ def run_desktop_cli(payload: dict[str, Any], *, use_electron: bool = False) -> d
 
     env = os.environ.copy()
     if use_electron:
-        assert ELECTRON_BIN_PATH.is_file(), f"Thiếu binary Electron: {ELECTRON_BIN_PATH}"
-        cmd = [str(ELECTRON_BIN_PATH), str(CLI_BRIDGE_PATH)]
+        cmd = [*_resolve_electron_command(), str(CLI_BRIDGE_PATH)]
         env["ELECTRON_RUN_AS_NODE"] = "1"
     else:
         cmd = ["node", str(CLI_BRIDGE_PATH)]
@@ -69,10 +83,41 @@ def run_desktop_cli(payload: dict[str, Any], *, use_electron: bool = False) -> d
         env=env,
         timeout=60,
     )
+    assert proc.returncode == 0, (
+        f"CLI bridge thoát với mã lỗi {proc.returncode} (stderr={proc.stderr!r}, stdout={proc.stdout!r})"
+    )
     assert proc.stdout.strip(), (
         f"CLI bridge không xuất JSON stdout (rc={proc.returncode}, stderr={proc.stderr!r})"
     )
     return json.loads(proc.stdout)
+
+
+def test_resolve_electron_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Đảm bảo _resolve_electron_command phân giải đúng binary Electron gốc đa nền tảng và fallback cli.js."""
+    cmd = _resolve_electron_command()
+    if len(cmd) == 1:
+        resolved = Path(cmd[0])
+        assert resolved.is_file(), f"Binary Electron không tồn tại: {resolved}"
+        assert ".bin" not in resolved.parts
+        assert "dist" in resolved.parts
+    else:
+        assert len(cmd) == 2 and cmd[0] == "node"
+        assert Path(cmd[1]).is_file() and Path(cmd[1]).name == "cli.js"
+
+    # Kiểm thử đường dẫn Windows (dist/electron.exe) và nhánh fallback khi thiếu path.txt
+    fake_pkg = tmp_path / "electron"
+    (fake_pkg / "dist").mkdir(parents=True)
+    win_exe = fake_pkg / "dist" / "electron.exe"
+    win_exe.write_bytes(b"MZ")
+    cli_js = fake_pkg / "cli.js"
+    cli_js.write_text("// stub\n", encoding="utf-8")
+    (fake_pkg / "path.txt").write_text("electron.exe\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys.modules[__name__], "ELECTRON_PKG_DIR", fake_pkg)
+    assert _resolve_electron_command() == [str(win_exe)]
+
+    (fake_pkg / "path.txt").unlink()
+    assert _resolve_electron_command() == ["node", str(cli_js)]
 
 
 @pytest.fixture(scope="module")

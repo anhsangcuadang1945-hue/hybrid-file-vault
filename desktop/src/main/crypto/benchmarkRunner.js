@@ -290,8 +290,11 @@ function runBenchmarks({
     throw new RangeError('Tham số runsPerCase190b phải là số nguyên >= 1.');
   }
   if (savePath !== null && savePath !== undefined) {
-    if (typeof savePath !== 'string' || savePath.trim().length === 0) {
-      throw new RangeError('Tham số savePath phải là đường dẫn chuỗi khác rỗng hoặc null.');
+    if (typeof savePath !== 'string') {
+      throw new TypeError('Tham số savePath phải là chuỗi đường dẫn hoặc null.');
+    }
+    if (savePath.trim().length === 0) {
+      throw new RangeError('Tham số savePath không được là chuỗi rỗng.');
     }
   }
   if (onProgress !== null && onProgress !== undefined && typeof onProgress !== 'function') {
@@ -335,7 +338,7 @@ function runBenchmarks({
           phase: 'symmetric',
           algorithm,
           size_mb: sizeMb,
-          row,
+          row: { ...row },
         });
       }
     }
@@ -355,7 +358,7 @@ function runBenchmarks({
         phase: 'hybrid_190b',
         algorithm,
         size_mb: null,
-        row,
+        row: { ...row },
       });
     }
   }

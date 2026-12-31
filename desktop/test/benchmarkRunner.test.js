@@ -72,7 +72,12 @@ describe('Desktop Live Benchmark Runner (Task 4)', () => {
       runsPerCase: 1,
       runsPerCase190b: 10,
       savePath,
-      onProgress: (evt) => progressEvents.push(evt),
+      onProgress: (evt) => {
+        progressEvents.push(evt);
+        // Mutating evt.row must not corrupt stored benchmark results
+        evt.row.algorithm = 'MUTATED';
+        evt.row.encrypt_ms = -999;
+      },
     });
 
     assert.deepEqual(Object.keys(result).sort(), EXPECTED_TOP_KEYS);
@@ -162,6 +167,9 @@ describe('Desktop Live Benchmark Runner (Task 4)', () => {
     assert.throws(() => runBenchmarks({ sizesMb: [1], runsPerCase: true }), RangeError);
     assert.throws(() => runBenchmarks({ sizesMb: [1], runsPerCase190b: 0 }), RangeError);
     assert.throws(() => runBenchmarks({ sizesMb: [1], runsPerCase190b: 2.5 }), RangeError);
+    assert.throws(() => runBenchmarks({ sizesMb: [1], savePath: 123 }), TypeError);
+    assert.throws(() => runBenchmarks({ sizesMb: [1], savePath: {} }), TypeError);
+    assert.throws(() => runBenchmarks({ sizesMb: [1], savePath: '' }), RangeError);
     assert.throws(() => runBenchmarks({ sizesMb: [1], savePath: '   ' }), RangeError);
     assert.throws(() => runBenchmarks({ sizesMb: [1], onProgress: 'not-fn' }), TypeError);
   });
