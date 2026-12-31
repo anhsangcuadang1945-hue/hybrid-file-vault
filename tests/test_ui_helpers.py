@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
@@ -311,4 +314,217 @@ def test_ui_app_ast_imports_and_headless_render() -> None:
     at.run()
     assert len(at.exception) == 0
     assert any("1 ký tự" in w.value for w in at.warning)
+
+
+def test_unsupported_algorithm_maps_to_wrong_key_error(
+    monkeypatch: pytest.MonkeyPatch,
+    sample_keypairs: dict[str, tuple[bytes, bytes, str]],
+) -> None:
+    """Kiểm chứng UnsupportedAlgorithm từ cryptography được chuyển sang WrongKeyError ở cả 2 hàm nạp khóa."""
+    import ui.helpers as ui_helpers
+
+    alice_priv, alice_pub, alice_pw = sample_keypairs["alice"]
+    bob_priv, bob_pub, _ = sample_keypairs["bob"]
+    vault_bytes, _ = encrypt_and_sign(
+        file_bytes=b"payload-unsupported-algo",
+        filename="sample.txt",
+        recipient_pub_pem=bob_pub,
+        sender_priv_pem=alice_priv,
+        sender_password=alice_pw,
+    )
+
+    def _raise_unsupported(*args: Any, **kwargs: Any) -> Any:
+        raise UnsupportedAlgorithm("Thuật toán giả lập không được hỗ trợ")
+
+    monkeypatch.setattr(ui_helpers.serialization, "load_pem_public_key", _raise_unsupported)
+    with pytest.raises(WrongKeyError):
+        compute_public_key_fingerprint(alice_pub)
+
+    monkeypatch.setattr(ui_helpers.serialization, "load_pem_private_key", _raise_unsupported)
+    with pytest.raises(WrongKeyError):
+        tamper_and_resign_layer2(vault_bytes, alice_priv, alice_pw, mode="ciphertext")
+
+
+def test_load_benchmark_results_rejects_non_numeric_and_bool(tmp_path: Path) -> None:
+    """Kiểm chứng load_benchmark_results từ chối an toàn giá trị bool/chuỗi/None/NaN cho các trường số."""
+    base_data: dict[str, Any] = {
+        "environment": {
+            "cpu": "Test CPU",
+            "ram_gb": 16.0,
+            "os": "Test OS",
+            "python": "3.14.0",
+        },
+        "runs_per_case": 5,
+        "runs_per_case_190b": 200,
+        "file_benchmarks": [
+            {
+                "algorithm": "AES-256-GCM",
+                "size_mb": 1,
+                "encrypt_ms": 0.1,
+                "decrypt_ms": 0.1,
+            }
+        ],
+        "hybrid_comparison_190b": [
+            {
+                "algorithm": "AES-256-GCM",
+                "encrypt_ms": 0.001,
+                "decrypt_ms": 0.001,
+            }
+        ],
+    }
+
+    valid_file = tmp_path / "valid.json"
+    valid_file.write_text(json.dumps(base_data), encoding="utf-8")
+    loaded, err = load_benchmark_results(valid_file)
+    assert err is None and loaded is not None
+
+    mutations: list[tuple[str, Any]] = [
+        ("runs_per_case_bool", lambda d: d.__setitem__("runs_per_case", True)),
+        ("runs_per_case_str", lambda d: d.__setitem__("runs_per_case", "5")),
+        ("runs_per_case_zero", lambda d: d.__setitem__("runs_per_case", 0)),
+        ("runs_per_case_190b_bool", lambda d: d.__setitem__("runs_per_case_190b", False)),
+        ("runs_per_case_190b_float", lambda d: d.__setitem__("runs_per_case_190b", 200.5)),
+        ("ram_gb_bool", lambda d: d["environment"].__setitem__("ram_gb", True)),
+        ("ram_gb_str", lambda d: d["environment"].__setitem__("ram_gb", "16 GB")),
+        ("ram_gb_none", lambda d: d["environment"].__setitem__("ram_gb", None)),
+        ("size_mb_bool", lambda d: d["file_benchmarks"][0].__setitem__("size_mb", True)),
+        ("size_mb_str", lambda d: d["file_benchmarks"][0].__setitem__("size_mb", "1")),
+        ("file_encrypt_ms_bool", lambda d: d["file_benchmarks"][0].__setitem__("encrypt_ms", False)),
+        ("file_encrypt_ms_str", lambda d: d["file_benchmarks"][0].__setitem__("encrypt_ms", "0.1")),
+        ("file_decrypt_ms_str", lambda d: d["file_benchmarks"][0].__setitem__("decrypt_ms", "bad")),
+        ("hybrid_encrypt_ms_bool", lambda d: d["hybrid_comparison_190b"][0].__setitem__("encrypt_ms", True)),
+        ("hybrid_decrypt_ms_none", lambda d: d["hybrid_comparison_190b"][0].__setitem__("decrypt_ms", None)),
+    ]
+
+    for label, mutate in mutations:
+        bad = copy.deepcopy(base_data)
+        mutate(bad)
+        bad_file = tmp_path / f"{label}.json"
+        bad_file.write_text(json.dumps(bad), encoding="utf-8")
+        res, res_err = load_benchmark_results(bad_file)
+        assert res is None, f"Phải từ chối cấu trúc lỗi '{label}'"
+        assert res_err is not None and len(res_err) > 0
+
+
+def test_tab3_autofill_sha256_updates_when_second_file_encrypted() -> None:
+    """Hồi quy: Khi last_encrypted_sha256 đổi từ Tệp 1 sang Tệp 2, ô SHA-256 tự điền ở Tab 3 phải cập nhật theo Tệp 2."""
+    from streamlit.testing.v1 import AppTest
+
+    app_path = REPO_ROOT / "ui" / "app.py"
+    sha_file1 = hashlib.sha256(b"noi-dung-tep-1").hexdigest()
+    sha_file2 = hashlib.sha256(b"noi-dung-tep-2").hexdigest()
+
+    at = AppTest.from_file(str(app_path), default_timeout=30)
+    at.session_state["last_encrypted_sha256"] = sha_file1
+    at.run()
+    assert len(at.exception) == 0
+
+    at.checkbox(key="tab3_use_last_sha").check().run()
+    assert len(at.exception) == 0
+    sha_inputs_1 = [ti for ti in at.text_input if ti.label.startswith("5. Mã băm SHA-256")]
+    assert len(sha_inputs_1) == 1
+    assert sha_inputs_1[0].value == sha_file1
+
+    # Giả lập Tab 2 vừa mã hóa Tệp 2 -> cập nhật last_encrypted_sha256
+    at.session_state["last_encrypted_sha256"] = sha_file2
+    at.run()
+    assert len(at.exception) == 0
+    sha_inputs_2 = [ti for ti in at.text_input if ti.label.startswith("5. Mã băm SHA-256")]
+    assert len(sha_inputs_2) == 1
+    assert sha_inputs_2[0].value == sha_file2
+    assert at.text_input(key=f"tab3_expected_sha_auto_{sha_file2[:12]}").value == sha_file2
+
+
+def test_tab1_failed_retry_clears_stale_success_state() -> None:
+    """Hồi quy: Khi tạo khóa thành công ở Tab 1 rồi bấm lại với mật khẩu rỗng, phải xóa generated_keypair và banner cũ."""
+    from streamlit.testing.v1 import AppTest
+
+    app_path = REPO_ROOT / "ui" / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=30)
+    at.run()
+
+    at.text_input(key="tab1_owner_name").set_value("Alice")
+    at.text_input(key="tab1_password").set_value("Alice#2026!Strong")
+    at.button(key="btn_generate_keypair").click().run()
+    assert len(at.exception) == 0
+    assert "generated_keypair" in at.session_state
+    assert any("Đã tạo thành công cặp khóa" in s.value for s in at.success)
+
+    # Thử lại với mật khẩu rỗng -> phải hiển thị InvalidPasswordError và xóa sạch kết quả cũ
+    at.text_input(key="tab1_password").set_value("")
+    at.button(key="btn_generate_keypair").click().run()
+    assert len(at.exception) == 0
+    assert "generated_keypair" not in at.session_state
+    assert any("InvalidPasswordError" in err.value for err in at.error)
+    assert not any("Đã tạo thành công cặp khóa" in s.value for s in at.success)
+
+    # Kiểm chứng các nút hành động ở Tab 2 & Tab 4A cũng xóa kết quả cũ khi bấm lại thiếu đầu vào
+    at.session_state["encrypt_result"] = {
+        "vault_bytes": b"{}",
+        "summary": {
+            "original_filename": "old.txt",
+            "plaintext_size": 10,
+            "vault_size": 20,
+            "elapsed_ms": 1.0,
+            "sha256_plaintext": "0" * 64,
+        },
+    }
+    at.session_state["tamper_l1_state"] = {
+        "bytes": b"{}",
+        "target": "ciphertext",
+        "file_name": "tampered_ciphertext.vault",
+    }
+    at.session_state["tamper_l2_state"] = {
+        "bytes": b"{}",
+        "mode": "ciphertext",
+        "file_name": "tampered_layer2_ciphertext.vault",
+    }
+    at.button(key="btn_encrypt_and_sign").click().run()
+    assert "encrypt_result" not in at.session_state
+    at.button(key="btn_tamper_l1").click().run()
+    assert "tamper_l1_state" not in at.session_state
+    at.button(key="btn_tamper_l2").click().run()
+    assert "tamper_l2_state" not in at.session_state
+
+
+def test_quick_benchmark_uses_temp_dir_and_preserves_tv2_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hồi quy: Chế độ 'quick' chạy vào TemporaryDirectory (không ghi đè benchmark/), chỉ 'full' mới ghi BENCHMARK_DIR."""
+    import benchmark.run_benchmark as bm_mod
+    from streamlit.testing.v1 import AppTest
+
+    recorded_dirs: list[Path] = []
+    real_json = REPO_ROOT / "benchmark" / "benchmark_results.json"
+    sample_payload = json.loads(real_json.read_text(encoding="utf-8"))
+
+    def _fake_run_full_benchmark(
+        sizes_mb: Any = (1, 10, 50),
+        runs_per_case: int = 5,
+        runs_per_case_190b: int = 200,
+        out_dir: Path | None = None,
+    ) -> dict[str, Any]:
+        assert out_dir is not None
+        recorded_dirs.append(Path(out_dir).resolve())
+        return copy.deepcopy(sample_payload)
+
+    monkeypatch.setattr(bm_mod, "run_full_benchmark", _fake_run_full_benchmark)
+
+    app_path = REPO_ROOT / "ui" / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=30)
+    at.run()
+
+    # Mặc định preset là "quick"
+    at.button(key="btn_run_live_benchmark").click().run()
+    assert len(at.exception) == 0
+    assert len(recorded_dirs) == 1
+    assert recorded_dirs[0] != (REPO_ROOT / "benchmark").resolve()
+    assert "live_benchmark_data" in at.session_state
+
+    # Chuyển sang "full" -> ghi đúng vào BENCHMARK_DIR
+    at.selectbox(key="tab4_bm_preset").select("full")
+    at.button(key="btn_run_live_benchmark").click().run()
+    assert len(at.exception) == 0
+    assert len(recorded_dirs) == 2
+    assert recorded_dirs[1] == (REPO_ROOT / "benchmark").resolve()
 

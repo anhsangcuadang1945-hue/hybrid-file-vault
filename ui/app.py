@@ -7,6 +7,7 @@ Chạy hoàn toàn ngoại tuyến (100% offline local) từ bất kỳ thư m�
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -221,6 +222,7 @@ def _render_tab1_key_manager() -> None:
             st.caption("✅ Đạt đầy đủ khuyến nghị mật khẩu mạnh cho khóa riêng.")
 
     if st.button("🔑 Tạo cặp khóa RSA", type="primary", key="btn_generate_keypair"):
+        st.session_state.pop("generated_keypair", None)
         if not owner_name or not owner_name.strip():
             st.warning("Vui lòng nhập tên định danh người dùng trước khi tạo khóa.")
         elif not key_password or not key_password.strip():
@@ -330,6 +332,7 @@ def _render_tab2_encrypt_and_sign() -> None:
         )
 
     if st.button("🔒 Mã hóa & Ký số tệp", type="primary", key="btn_encrypt_and_sign"):
+        st.session_state.pop("encrypt_result", None)
         if plain_file is None:
             st.warning("Vui lòng chọn tệp bản rõ cần mã hóa.")
         elif recipient_pub_file is None:
@@ -429,7 +432,7 @@ def _render_tab3_decrypt_and_verify() -> None:
             key="tab3_recipient_password",
         )
 
-    last_sha = st.session_state.get("last_encrypted_sha256", "")
+    last_sha = str(st.session_state.get("last_encrypted_sha256") or "")
     use_last_sha = False
     if last_sha:
         use_last_sha = st.checkbox(
@@ -442,7 +445,7 @@ def _render_tab3_decrypt_and_verify() -> None:
         "5. Mã băm SHA-256 bản rõ kỳ vọng (tùy chọn — dùng để đối chiếu tự động TC-01)",
         value=last_sha if use_last_sha else "",
         placeholder="Dán chuỗi 64 ký tự hex SHA-256 của tệp gốc (nếu có)...",
-        key="tab3_expected_sha_manual" if not use_last_sha else "tab3_expected_sha_auto",
+        key="tab3_expected_sha_manual" if not use_last_sha else f"tab3_expected_sha_auto_{last_sha[:12]}",
     )
 
     if st.button("🔓 Xác thực chữ ký & Giải mã", type="primary", key="btn_verify_and_decrypt"):
@@ -551,8 +554,11 @@ def _render_tab4_security_lab_and_benchmark() -> None:
             key="tab4_l1_target",
         )
         if st.button("⚡ Giả lập sửa 1 byte", key="btn_tamper_l1"):
+            st.session_state.pop("tamper_l1_state", None)
             if l1_vault_file is None:
                 st.warning("Vui lòng tải lên tệp .vault trước khi giả lập sửa 1 byte.")
+            elif getattr(l1_vault_file, "size", 0) > MAX_FILE_BYTES * 2:
+                st.error("Kích thước tệp .vault vượt quá ngưỡng an toàn bộ nhớ RAM của phiên bản 1.0.")
             else:
                 try:
                     tampered_l1 = tamper_vault_bytes(l1_vault_file.getvalue(), target=l1_target)
@@ -620,12 +626,15 @@ def _render_tab4_security_lab_and_benchmark() -> None:
             )
 
         if st.button("⚡ Giả lập tấn công Lớp 2 & Ký lại", key="btn_tamper_l2"):
+            st.session_state.pop("tamper_l2_state", None)
             if l2_vault_file is None:
                 st.warning("Vui lòng tải lên tệp .vault gốc.")
             elif l2_priv_file is None:
                 st.warning("Vui lòng tải lên khóa riêng người gửi (.pem) để giả lập ký lại.")
             elif not l2_password or not l2_password.strip():
                 _render_vault_error(InvalidPasswordError("Mật khẩu khóa riêng người gửi không được để trống."))
+            elif getattr(l2_vault_file, "size", 0) > MAX_FILE_BYTES * 2:
+                st.error("Kích thước tệp .vault vượt quá ngưỡng an toàn bộ nhớ RAM của phiên bản 1.0.")
             else:
                 try:
                     tampered_l2 = tamper_and_resign_layer2(
@@ -723,19 +732,33 @@ def _render_tab4_security_lab_and_benchmark() -> None:
     with bm_ctrl_col2:
         st.write("")
         if st.button("🚀 Chạy Benchmark trực tiếp", key="btn_run_live_benchmark", width="stretch"):
-            sizes = (1, 5, 10) if bm_preset == "quick" else (1, 10, 50)
-            runs_file = 3 if bm_preset == "quick" else 5
-            runs_190b = 100 if bm_preset == "quick" else 200
             try:
                 with st.spinner("Đang thực thi phép đo hiệu năng mật mã trên phần cứng hiện tại..."):
-                    fresh_data = run_full_benchmark(
-                        sizes_mb=sizes,
-                        runs_per_case=runs_file,
-                        runs_per_case_190b=runs_190b,
-                        out_dir=BENCHMARK_DIR,
-                    )
+                    if bm_preset == "quick":
+                        with tempfile.TemporaryDirectory() as tmp_dir:
+                            fresh_data = run_full_benchmark(
+                                sizes_mb=(1, 5, 10),
+                                runs_per_case=3,
+                                runs_per_case_190b=100,
+                                out_dir=Path(tmp_dir),
+                            )
+                    else:
+                        fresh_data = run_full_benchmark(
+                            sizes_mb=(1, 10, 50),
+                            runs_per_case=5,
+                            runs_per_case_190b=200,
+                            out_dir=BENCHMARK_DIR,
+                        )
                     st.session_state["live_benchmark_data"] = fresh_data
-                st.success("Đã hoàn tất đo hiệu năng và cập nhật `benchmark/benchmark_results.json` cùng 2 biểu đồ PNG!")
+                if bm_preset == "quick":
+                    st.success(
+                        "Đã hoàn tất đo hiệu năng ở chế độ Nhanh (cập nhật kết quả trực tiếp trong phiên làm việc, "
+                        "giữ nguyên bộ tệp chuẩn báo cáo TV2 trong `benchmark/`)."
+                    )
+                else:
+                    st.success(
+                        "Đã hoàn tất đo hiệu năng chuẩn TV2 và cập nhật `benchmark/benchmark_results.json` cùng 2 biểu đồ PNG!"
+                    )
             except Exception as exc:  # pragma: no cover
                 _render_vault_error(exc)
 

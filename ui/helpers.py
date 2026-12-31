@@ -13,11 +13,13 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -70,7 +72,7 @@ def compute_public_key_fingerprint(pub_pem: bytes) -> dict[str, Any]:
         raise WrongKeyError("Dữ liệu khóa công khai PEM không hợp lệ.")
     try:
         key = serialization.load_pem_public_key(bytes(pub_pem))
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
         raise WrongKeyError("Tệp khóa công khai PEM không hợp lệ hoặc bị hỏng.") from exc
 
     if not isinstance(key, rsa.RSAPublicKey):
@@ -190,6 +192,8 @@ def _load_sender_private_key(pem_bytes: bytes, password: str) -> rsa.RSAPrivateK
         raise WrongKeyError("Tệp khóa riêng PEM không hợp lệ hoặc không đúng định dạng.") from exc
     except TypeError as exc:
         raise WrongKeyError("Khóa riêng phải là khóa PEM được mã hóa bảo vệ bằng mật khẩu.") from exc
+    except UnsupportedAlgorithm as exc:
+        raise WrongKeyError("Tệp khóa riêng PEM sử dụng thuật toán không được hỗ trợ.") from exc
 
     if not isinstance(key, rsa.RSAPrivateKey):
         raise WrongKeyError("Khóa riêng không phải là khóa RSA.")
@@ -345,6 +349,14 @@ def format_vault_error_vi(exc: Exception) -> tuple[str, str]:
     return (code, f"Dữ liệu đầu vào không hợp lệ: {detail}")
 
 
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_strict_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def load_benchmark_results(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     """Đọc và kiểm tra schema 5 trường của benchmark/benchmark_results.json một cách an toàn."""
     target = Path(path)
@@ -379,8 +391,12 @@ def load_benchmark_results(path: Path) -> tuple[dict[str, Any] | None, str | Non
     if (
         not isinstance(env, dict)
         or not REQUIRED_ENV_KEYS.issubset(env.keys())
-        or not isinstance(data.get("runs_per_case"), int)
-        or not isinstance(data.get("runs_per_case_190b"), int)
+        or not _is_strict_number(env.get("ram_gb"))
+        or env["ram_gb"] < 0
+        or not _is_strict_int(data.get("runs_per_case"))
+        or data["runs_per_case"] <= 0
+        or not _is_strict_int(data.get("runs_per_case_190b"))
+        or data["runs_per_case_190b"] <= 0
         or not isinstance(file_rows, list)
         or len(file_rows) == 0
         or not isinstance(hybrid_rows, list)
@@ -393,18 +409,36 @@ def load_benchmark_results(path: Path) -> tuple[dict[str, Any] | None, str | Non
         )
 
     for row in file_rows:
-        if not isinstance(row, dict) or not REQUIRED_FILE_ROW_KEYS.issubset(row.keys()):
+        if (
+            not isinstance(row, dict)
+            or not REQUIRED_FILE_ROW_KEYS.issubset(row.keys())
+            or not isinstance(row.get("algorithm"), str)
+            or not _is_strict_number(row.get("size_mb"))
+            or row["size_mb"] <= 0
+            or not _is_strict_number(row.get("encrypt_ms"))
+            or row["encrypt_ms"] < 0
+            or not _is_strict_number(row.get("decrypt_ms"))
+            or row["decrypt_ms"] < 0
+        ):
             return (
                 None,
-                "Bảng `file_benchmarks` trong `benchmark_results.json` sai định dạng cột. "
+                "Bảng `file_benchmarks` trong `benchmark_results.json` sai định dạng cột hoặc giá trị số. "
                 "Vui lòng chạy lại `python benchmark/run_benchmark.py`.",
             )
 
     for row in hybrid_rows:
-        if not isinstance(row, dict) or not REQUIRED_HYBRID_ROW_KEYS.issubset(row.keys()):
+        if (
+            not isinstance(row, dict)
+            or not REQUIRED_HYBRID_ROW_KEYS.issubset(row.keys())
+            or not isinstance(row.get("algorithm"), str)
+            or not _is_strict_number(row.get("encrypt_ms"))
+            or row["encrypt_ms"] < 0
+            or not _is_strict_number(row.get("decrypt_ms"))
+            or row["decrypt_ms"] < 0
+        ):
             return (
                 None,
-                "Bảng `hybrid_comparison_190b` trong `benchmark_results.json` sai định dạng cột. "
+                "Bảng `hybrid_comparison_190b` trong `benchmark_results.json` sai định dạng cột hoặc giá trị số. "
                 "Vui lòng chạy lại `python benchmark/run_benchmark.py`.",
             )
 
