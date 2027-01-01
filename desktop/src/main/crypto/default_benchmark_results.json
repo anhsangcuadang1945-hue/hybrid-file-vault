@@ -1,0 +1,96 @@
+{
+  "environment": {
+    "cpu": "AMD Ryzen AI 7 350 w/ Radeon 860M",
+    "ram_gb": 30.46,
+    "os": "Linux-7.3.11-zen1-2-zen-x86_64-with-glibc2.44",
+    "python": "3.14.10"
+  },
+  "runs_per_case": 5,
+  "runs_per_case_190b": 200,
+  "file_benchmarks": [
+    {
+      "algorithm": "DES-CBC",
+      "size_mb": 1,
+      "encrypt_ms": 25.656,
+      "decrypt_ms": 24.588
+    },
+    {
+      "algorithm": "3-DES-CBC",
+      "size_mb": 1,
+      "encrypt_ms": 73.565,
+      "decrypt_ms": 71.266
+    },
+    {
+      "algorithm": "AES-128-GCM",
+      "size_mb": 1,
+      "encrypt_ms": 0.081,
+      "decrypt_ms": 0.08
+    },
+    {
+      "algorithm": "AES-256-GCM",
+      "size_mb": 1,
+      "encrypt_ms": 0.087,
+      "decrypt_ms": 0.085
+    },
+    {
+      "algorithm": "DES-CBC",
+      "size_mb": 10,
+      "encrypt_ms": 256.358,
+      "decrypt_ms": 245.617
+    },
+    {
+      "algorithm": "3-DES-CBC",
+      "size_mb": 10,
+      "encrypt_ms": 703.792,
+      "decrypt_ms": 694.513
+    },
+    {
+      "algorithm": "AES-128-GCM",
+      "size_mb": 10,
+      "encrypt_ms": 1.123,
+      "decrypt_ms": 1.394
+    },
+    {
+      "algorithm": "AES-256-GCM",
+      "size_mb": 10,
+      "encrypt_ms": 1.207,
+      "decrypt_ms": 1.455
+    },
+    {
+      "algorithm": "DES-CBC",
+      "size_mb": 50,
+      "encrypt_ms": 1266.371,
+      "decrypt_ms": 1219.474
+    },
+    {
+      "algorithm": "3-DES-CBC",
+      "size_mb": 50,
+      "encrypt_ms": 3479.858,
+      "decrypt_ms": 3440.218
+    },
+    {
+      "algorithm": "AES-128-GCM",
+      "size_mb": 50,
+      "encrypt_ms": 6.174,
+      "decrypt_ms": 6.294
+    },
+    {
+      "algorithm": "AES-256-GCM",
+      "size_mb": 50,
+      "encrypt_ms": 6.19,
+      "decrypt_ms": 6.087
+    }
+  ],
+  "hybrid_comparison_190b": [
+    {
+      "algorithm": "AES-256-GCM",
+      "encrypt_ms": 0.000615,
+      "decrypt_ms": 0.000638
+    },
+    {
+      "algorithm": "RSA-2048-OAEP",
+      "encrypt_ms": 0.015712,
+      "decrypt_ms": 0.205631
+    }
+  ]
+}
